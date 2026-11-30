@@ -180,7 +180,7 @@ Not verified on a Mac.
 
    ```sh
    mkdir -p "$HOME/.cache/litellm-pytest"
-   podman run --rm -v "$HOME/.cache/litellm-pytest":/pt python:3.13-slim-bookworm \
+   podman run --rm -v "$HOME/.cache/litellm-pytest":/pt python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 \
      pip install --no-cache-dir --target /pt pytest
    ```
 
@@ -357,7 +357,7 @@ Not verified: these steps.
 3. Pull one base image. The pull must not fail with `x509: certificate signed by unknown authority`.
 
    ```sh
-   docker pull postgres@sha256:a3b7f434b2dc57ce85a67e171163eb8ab1a1ebcb39d27484661f26b1dfbe30d6
+   docker pull postgres@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
    ```
 
 ### Image pulls in the Colima VM
@@ -390,7 +390,7 @@ directory of the VM.
 4. Pull one base image. The pull must not fail with `x509: certificate signed by unknown authority`.
 
    ```sh
-   docker pull postgres@sha256:a3b7f434b2dc57ce85a67e171163eb8ab1a1ebcb39d27484661f26b1dfbe30d6
+   docker pull postgres@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
    ```
 
 ### The `release` builder (Colima)

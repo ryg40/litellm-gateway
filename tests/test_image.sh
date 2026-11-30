@@ -109,8 +109,9 @@ label() {
 	docker image inspect --format "{{index .Config.Labels \"$1\"}}" "$image"
 }
 
+# Compose gives arguments only: the entry point must give them to the LiteLLM command.
 entrypoint() {
-	[ "$(docker image inspect --format '{{json .Config.Entrypoint}}' "$image")" = '["docker/prod_entrypoint.sh"]' ]
+	docker run --rm --name "$cname" --network none "$image" --version | grep -F "$(label litellm.version)"
 }
 
 # Expected label values. EXPECT_REVISION, EXPECT_BASE_NAME and EXPECT_BASE_DIGEST
@@ -145,14 +146,21 @@ labels() {
 }
 
 # The router command of docs/image.md; the placeholder key is not a credential.
+# The container ends with its shell. With timeout as the entry point, the router is PID 1
+# and does not get a signal that comes before its start is complete.
 router() {
-	docker run --rm --name "$cname" --network none -e CODEX_MASTER_KEY=placeholder --entrypoint timeout "$image" \
-		10 python -m uvicorn quota_router:app --app-dir "$root/routers" --host 127.0.0.1 --port 4000 2>&1 |
-		grep 'Application startup complete'
+	docker run --rm --name "$cname" --network none -e CODEX_MASTER_KEY=placeholder --entrypoint sh "$image" -c "
+python -m uvicorn quota_router:app --app-dir '$root/routers' --host 127.0.0.1 --port 4000 > /tmp/router.log 2>&1 &
+n=0
+until grep 'Application startup complete' /tmp/router.log; do
+	n=\$((n + 1))
+	if [ \$n -gt 120 ] || ! kill -0 \$! 2>/dev/null; then cat /tmp/router.log; exit 1; fi
+	sleep 1
+done"
 }
 
 check "health check (python -S) loads no hook and fails without a gateway" healthcheck
-check "entry point of the base image stays" entrypoint
+check "entry point gives its arguments to the LiteLLM command" entrypoint
 check "labels have the expected values" labels
 check "router starts with uvicorn --app-dir" router
 

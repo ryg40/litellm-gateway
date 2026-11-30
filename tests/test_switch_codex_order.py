@@ -68,6 +68,7 @@ class SwitchTests(unittest.TestCase):
         self.unhealthy = False
         self.extra_change = False
         self.later_order = None
+        self.single_account_supported = False
         self.calls = []
         self.environment = patch.dict(os.environ, {}, clear=True)
         self.environment.start()
@@ -81,6 +82,14 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(root, self.root)
         if args[:3] == ["docker", "image", "inspect"]:
             return json.dumps([{"Id": self.image}])
+        if args[:2] == ["docker", "run"]:
+            if not self.single_account_supported:
+                raise SWITCH.Refused("simulated unsupported image")
+            self.assertIn("--network", args)
+            self.assertEqual(args[args.index("--network") + 1], "none")
+            self.assertIn(self.image, args)
+            self.assertNotIn("--volume", args)
+            return ""
         if args[:2] == ["docker", "inspect"]:
             return json.dumps([self.live])
         if "--hash" in args:
@@ -106,8 +115,9 @@ class SwitchTests(unittest.TestCase):
             return ""
         self.fail("Unexpected command: " + repr(args))
 
-    def invoke(self, order=("2-3-1",), dry_run=False, yes=True):
-        args = argparse.Namespace(order=list(order), dry_run=dry_run, yes=yes, status=False)
+    def invoke(self, order=("2-3-1",), dry_run=False, yes=True, activate=None, deactivate=None):
+        args = argparse.Namespace(order=list(order), dry_run=dry_run, yes=yes, status=False,
+                                  activate=activate, deactivate=deactivate)
         with patch("sys.stdout", new_callable=io.StringIO) as output:
             result = SWITCH.run(args, self.root)
         return result, output.getvalue()
@@ -120,7 +130,9 @@ class SwitchTests(unittest.TestCase):
     def test_order_forms(self):
         for values in (["2-3-1"], ["2", "3", "1"], ["codex2,codex3,codex1"], ["CODEX2", "CODEX3", "CODEX1"]):
             self.assertEqual(SWITCH.parse_order(values), ["codex2", "codex3", "codex1"])
-        for values in ([], ["1-1-2"], ["1-2"], ["1-2-4"], ["1; touch /tmp/oops"], ["1-2-3-1"]):
+        self.assertEqual(SWITCH.parse_order(["2-1"]), ["codex2", "codex1"])
+        self.assertEqual(SWITCH.parse_order(["1"]), ["codex1"])
+        for values in ([], ["1-1-2"], ["1-2-4"], ["1; touch /tmp/oops"], ["1-2-3-1"]):
             with self.subTest(values=values), self.assertRaises(SWITCH.Refused):
                 SWITCH.parse_order(values)
 
@@ -167,6 +179,50 @@ class SwitchTests(unittest.TestCase):
         _, output = self.invoke(order=("3-2-1",))
         self.assertIn("Verified running order: codex3,codex2,codex1", output)
         self.assertEqual(self.target.read_text(), HOST)
+
+    def test_deactivate_preserves_order_and_activate_appends(self):
+        _, output = self.invoke(order=(), deactivate="codex2")
+        self.assertIn("Verified running order: codex3,codex1", output)
+        with self.assertRaisesRegex(SWITCH.Refused, "Reorder only the active accounts"):
+            self.invoke(order=("3-2-1",))
+        with self.assertRaisesRegex(SWITCH.Refused, "Add ./state/codex1"):
+            self.invoke(order=(), activate="codex2")
+        token_dir = self.root / "state/codex1"
+        token_dir.mkdir()
+        self.rendered["services"]["codex-router"]["volumes"].append({
+            "type": "bind", "source": str(token_dir), "target": "/tokens/codex1", "read_only": True})
+        _, output = self.invoke(order=(), activate="codex2")
+        self.assertIn("Verified running order: codex3,codex1,codex2", output)
+        _, output = self.invoke(order=(), activate="codex2")
+        self.assertIn("Nothing changed", output)
+        self.assertEqual(sum("up" in args for args in self.calls), 2)
+
+    def test_deactivate_removed_account_is_noop(self):
+        self.invoke(order=(), deactivate="codex2")
+        _, output = self.invoke(order=(), deactivate="codex2")
+        self.assertIn("Nothing changed", output)
+        self.assertEqual(sum("up" in args for args in self.calls), 1)
+
+    def test_one_account_requires_compatible_image_and_last_account_stays_active(self):
+        self.invoke(order=(), deactivate="codex2")
+        with self.assertRaisesRegex(SWITCH.Refused, "failed the single-account check"):
+            self.invoke(order=(), deactivate="codex3")
+        self.assertEqual(SWITCH.live_order(self.live), "codex3,codex1")
+        self.assertEqual(sum("up" in args for args in self.calls), 1)
+        self.single_account_supported = True
+        _, output = self.invoke(order=(), deactivate="codex3", dry_run=True)
+        self.assertIn("Requested order: codex1", output)
+        self.assertEqual(sum("up" in args for args in self.calls), 1)
+        _, output = self.invoke(order=(), deactivate="codex3")
+        self.assertIn("Verified running order: codex1;", output)
+        with self.assertRaisesRegex(SWITCH.Refused, "Cannot deactivate the last active account"):
+            self.invoke(order=(), deactivate="codex1")
+        self.assertEqual(sum("up" in args for args in self.calls), 2)
+
+    def test_reorder_only_the_remaining_accounts(self):
+        self.invoke(order=(), deactivate="codex1")
+        _, output = self.invoke(order=("2-3",))
+        self.assertIn("Verified running order: codex2,codex3", output)
 
     def test_same_order_is_noop(self):
         _, output = self.invoke(order=("3-2-1",))

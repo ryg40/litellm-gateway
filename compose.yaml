@@ -55,7 +55,7 @@ services:
       - ${GATEWAY_CONFIG:-./config/gateway.example.yaml}:/config/config.yaml:ro
     ports: ["${GATEWAY_PORT:-127.0.0.1:4321}:4000"]
     networks: [default]
-    # LiteLLM 1.110 writes spend at a graceful stop (delivery rows); the Docker default of
+    # From LiteLLM 1.110 a graceful stop writes spend (delivery rows); the Docker default of
     # 10 s kills the gateway under load and loses that spend. LiteLLM waits up to
     # GRACEFUL_SHUTDOWN_TIMEOUT (30 s) for open requests, then flushes (docs/operations.md).
     stop_grace_period: 60s
@@ -64,7 +64,8 @@ services:
         condition: service_healthy
 
   database:
-    image: postgres@sha256:a3b7f434b2dc57ce85a67e171163eb8ab1a1ebcb39d27484661f26b1dfbe30d6
+    # PostgreSQL 16.16 on Debian Trixie; index for amd64 and arm64.
+    image: postgres@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
     restart: unless-stopped
     environment:
       POSTGRES_DB: litellm

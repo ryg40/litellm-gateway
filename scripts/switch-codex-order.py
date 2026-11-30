@@ -26,8 +26,21 @@ class Refused(Exception):
 def parse_order(values):
     parts = re.split(r"[,\s-]+", " ".join(values).strip().lower())
     order = ["codex" + part if part in {"1", "2", "3"} else part for part in parts]
-    if len(order) != 3 or set(order) != ACCOUNTS:
-        raise Refused("Give each account once, for example 2-3-1 or 3 2 1.")
+    if not set(order) <= ACCOUNTS or len(set(order)) != len(order):
+        raise Refused("Give distinct accounts from codex1, codex2 and codex3.")
+    return order
+
+
+def requested_order(current, order=None, activate=None, deactivate=None):
+    if activate:
+        return current if activate in current else current + [activate]
+    if deactivate:
+        remaining = [account for account in current if account != deactivate]
+        if not remaining:
+            raise Refused("Cannot deactivate the last active account.")
+        return remaining
+    if set(order) != set(current):
+        raise Refused("Reorder only the active accounts. Use codex-account.sh to activate or deactivate an account.")
     return order
 
 
@@ -144,6 +157,19 @@ def live_order(live):
     return "codex3,codex2,codex1"
 
 
+def check_single_account_image(root, image_id, account):
+    # Probe the exact image without production mounts, credentials or network access.
+    code = ("import sys; sys.path.insert(0, '/opt/litellm-gateway/image/routers'); "
+            "from quota_router import account_order; "
+            "assert account_order(sys.argv[1]) == sys.argv[1:]")
+    try:
+        command(["docker", "run", "--rm", "--network", "none", "--pull", "never",
+                 "--entrypoint", "python", image_id, "-c", code, account], root)
+    except Refused:
+        raise Refused("The router image failed the single-account check. "
+                      "Deploy a router image with single-account support before removing another account.") from None
+
+
 def write_atomic(path, content, mode):
     fd, temporary = tempfile.mkstemp(prefix=".codex-order-", dir=path.parent)
     try:
@@ -161,16 +187,23 @@ def write_atomic(path, content, mode):
 def run(args, root=REPO):
     root = root.resolve()
     order = parse_order(args.order) if args.order else None
-    if not order and (args.dry_run or args.yes):
-        raise Refused("Give an order with --dry-run or --yes.")
+    activate, deactivate = args.activate, args.deactivate
+    changing = order or activate or deactivate
+    if not changing and (args.dry_run or args.yes):
+        raise Refused("Give an order or an account change with --dry-run or --yes.")
     files = compose_files(root)
     before = config(root, files)
     router = router_config(before)
     live = live_router(root, files)
-    print("Configured order: " + router.get("environment", {}).get("CODEX_ACCOUNT_ORDER", "(default)"))
+    configured = router.get("environment", {}).get("CODEX_ACCOUNT_ORDER", "(default)")
+    print("Configured order: " + configured)
     print("Running order:    " + live_order(live))
-    if not order:
+    if not changing:
         return 0
+    current = parse_order([configured])
+    if current != parse_order([live_order(live)]):
+        raise Refused("The configured and running account lists differ. Resolve the deployment drift first.")
+    order = requested_order(current, order, activate, deactivate)
     check_routes(before)
     if live["State"]["Status"] != "running":
         raise Refused("The router is not running. Restore it before switching the order.")
@@ -205,6 +238,8 @@ def run(args, root=REPO):
         print("The requested order is already configured and running. Nothing changed.")
         return 0
     print("Requested order: " + requested)
+    if len(order) == 1:
+        check_single_account_image(root, live["Image"], order[0])
     print("Only codex-router will be recreated, with no build, pull or dependency restart.")
     print("Warning: Recreating the router can interrupt active Codex requests and clears its quota cache.")
     if args.dry_run:
@@ -246,7 +281,9 @@ def run(args, root=REPO):
             print(f"The previous override is in {backup.relative_to(root)}.")
         raise
     print("Verified running order: " + requested + "; router healthy; image unchanged.")
-    print("Quota blocks can still select a later account. No inference or login request was sent.")
+    if len(order) > 1:
+        print("Quota blocks can still select a later account.")
+    print("No inference or login request was sent.")
     return 0
 
 
@@ -254,16 +291,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, epilog=
         "Examples: %(prog)s 2-3-1; %(prog)s 3 2 1 --dry-run; %(prog)s --status. "
         "Uses the active COMPOSE_FILE and edits only .local/compose.host.yaml. "
-        "The first two accounts must already have read-only token mounts.")
-    parser.add_argument("order", nargs="*", help="all three accounts, in preference order")
-    parser.add_argument("--status", action="store_true", help="show configured and running orders; change nothing")
+        "All accounts except the last must already have read-only token mounts.")
+    parser.add_argument("order", nargs="*", help="the active accounts, in preference order")
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--activate", choices=sorted(ACCOUNTS), help="append an account to the active order")
+    actions.add_argument("--deactivate", choices=sorted(ACCOUNTS), help="remove an account from the active order")
+    actions.add_argument("--status", action="store_true", help="show configured and running orders; change nothing")
     parser.add_argument("--dry-run", action="store_true", help="validate and show the change without applying it")
     parser.add_argument("--yes", action="store_true", help="apply without the confirmation prompt")
     args = parser.parse_args()
     if args.status and (args.order or args.dry_run or args.yes):
         parser.error("--status cannot be combined with an order, --dry-run or --yes")
+    if args.order and (args.activate or args.deactivate):
+        parser.error("Give either an order or an account change, not both")
     try:
-        if args.order and not args.dry_run:
+        if (args.order or args.activate or args.deactivate) and not args.dry_run:
             # Serialize this tool's writes and restarts; a second switch must start again.
             with (REPO / ".local/.codex-order.lock").open("a") as lock:
                 try:

@@ -100,7 +100,7 @@ Sections: [Terms](#terms), [Overview](#overview), [Prerequisites](#prerequisites
 ## Overview
 
 The stack is an OpenAI-compatible gateway. A client sends a request to the gateway. The gateway sends it to a provider.
-The gateway is LiteLLM 1.110.2 with the hooks and routers of this repo. Docker Compose runs it.
+The gateway is LiteLLM 1.111.1 with the hooks and routers of this repo. Docker Compose runs it.
 The base install has two services: `gateway` and `database`. The other services are optional and off by default.
 
 ```text
@@ -121,7 +121,7 @@ The base install has two services: `gateway` and `database`. The other services 
 | Kind | What the install makes | Step |
 | --- | --- | --- |
 | Containers | `litellm-gateway-1`, `litellm-database-1` | 6 |
-| Images | `litellm-gateway:local` (about 1.3 GB on `linux/amd64`), the LiteLLM base image, the Postgres image and a Python build image | 6 |
+| Images | `litellm-gateway:local` (about 2.3 GB on `linux/amd64`), the LiteLLM base image, the Postgres image and a Python build image | 6 |
 | More images | The scanner image `zricethezav/gitleaks:v8.28.0`. The tests reuse the Python build image. | 9 |
 | Published port | `127.0.0.1:4321`, to port 4000 of `gateway` | 6 |
 | Network | `litellm_default` | 6 |
@@ -250,7 +250,7 @@ Expected result: the second command prints `upstream: configuration is correct` 
 | External hosts | None. The script fetches nothing. |
 | Options | `--check` changes nothing: exit 0 for a correct configuration, exit 1 for a wrong one. `UPSTREAM_URL` in the environment names a mirror. |
 | Not touched | The remote `origin`. The script prints its URL without credentials. |
-| Later use | `scripts/fetch-upstream.sh v1.110.2` fetches one release tag from `github.com` into `refs/upstream/tags/`. |
+| Later use | `scripts/fetch-upstream.sh v1.111.1` fetches one release tag from `github.com` into `refs/upstream/tags/`. |
 
 </details>
 
@@ -350,7 +350,7 @@ Warning: `.env` holds credentials. Do not add it to Git. Do not paste a key into
 | Files changed | `.env`, by you. Keep mode 0600. |
 | Compose | Compose puts the values into the `${VAR}` places of the Compose files. The service `gateway` gets each key of `.env` as an environment variable (`env_file`). |
 | Scripts | The scripts read a setting from the environment first, then from `.env` (`scripts/gateway_config.py`). |
-| Optional host settings ([docs/host-configuration.md](docs/host-configuration.md)) | `GATEWAY_CONFIG`, `COPILOT_CONFIG`, `GATEWAY_PORT`, `LOCAL_ENDPOINTS`, `LOCAL_EMBEDDING_MODEL`, `LOCAL_EMBEDDING_BASE`, `LOCAL_EMBEDDING_PROVIDER`, `GATEWAY_IMAGE`, `BASE_IMAGE`, `COMPOSE_FILE`. |
+| Optional host settings ([docs/host-configuration.md](docs/host-configuration.md)) | `GATEWAY_CONFIG`, `COPILOT_CONFIG`, `GATEWAY_PORT`, `LOCAL_ENDPOINTS`, `LOCAL_EMBEDDING_MODEL`, `LOCAL_EMBEDDING_BASE`, `LOCAL_EMBEDDING_PROVIDER`, `LOCAL_ONLY_ROUTES`, `GATEWAY_IMAGE`, `BASE_IMAGE`, `COMPOSE_FILE`. |
 | When a change applies | At the start of the container. After an edit: `docker compose up -d --force-recreate gateway`. |
 | Not touched | The service `database` gets only `POSTGRES_PASSWORD`. The Codex account services and `copilot` do not read `.env`: they read `secrets/codex.env` and `secrets/copilot.env`. |
 
@@ -386,7 +386,7 @@ Expected result: `docker compose ps` shows both services as healthy, with `127.0
 | Compose file and services | `compose.yaml`: `gateway` and `database`. |
 | Files read | `compose.yaml`, `.env`, `Dockerfile`, `.dockerignore`, `image/hooks/`, `image/routers/`. |
 | Image built | `litellm-gateway:local`, the target `gateway` of `Dockerfile`: the LiteLLM base image plus `image/hooks/` and `image/routers/`. |
-| Images pulled | LiteLLM 1.110.2, Postgres 16 and the Python build image. `Dockerfile` and `compose.yaml` pin their index digests. |
+| Images pulled | LiteLLM 1.111.1, Postgres 16.16 and the Python build image. `Dockerfile` and `compose.yaml` pin their index digests. |
 | Containers | `litellm-gateway-1` and `litellm-database-1`. The gateway runs as the user `1000:1000`, with no capability and with `no-new-privileges`, and stops with a grace period of 60 seconds (`stop_grace_period`). Each container has `restart: unless-stopped` and keeps at most 3 log files of 10 MB. |
 | Network and volume | The network `litellm_default`: both services use only this network. The volume `litellm_postgres-data`, at `/var/lib/postgresql/data` of `database`. |
 | Ports | `gateway` listens on 4000 in the container. Compose publishes it on `127.0.0.1:4321`; `GATEWAY_PORT` changes the address. `database` listens on 5432 and publishes no port. |
@@ -399,7 +399,7 @@ Expected result: `docker compose ps` shows both services as healthy, with `127.0
 Two other ways to get the image ([docs/image.md](docs/image.md)):
 
 - `scripts/build.sh` builds the same target with `docker buildx bake -f docker-bake.hcl`. It first runs the target `smoke`, which starts Python in the image.
-  It sets the labels for the revision, the version and the time from Git. The tag is `litellm-gateway:1.110.2-p<portable version>`.
+  It sets the labels for the revision, the version and the time from Git. The tag is `litellm-gateway:1.111.1-p<portable version>`.
   Compose uses that image only when `GATEWAY_IMAGE` in `.env` names it. The script pushes nothing without `--push`.
 - A released image: set `GATEWAY_IMAGE` in `.env` to the registry name with its index digest. Then run `docker compose up -d` without `--build`.
 
@@ -474,7 +474,7 @@ Expected result: the tests pass, the scanner image is present, and the scan exit
 | Command that it runs | `docker buildx bake -f docker-bake.hcl test`, the target `test` of `Dockerfile`. |
 | What runs | `python -m pytest` on `tests/` inside the gateway image, with no network in that build step. The build fails when a test fails. |
 | Files read | `Dockerfile`, `docker-bake.hcl`, `image/`, `tests/`, `config/`, `scripts/` and the three Compose files. The script also reads the revision from Git. |
-| Images pulled | The LiteLLM base image, and `python:3.13-slim-bookworm` by digest for the install of `pytest`. |
+| Images pulled | The LiteLLM base image, and `python:3.13.18-slim-trixie` by digest for the install of `pytest`. |
 | External hosts | `ghcr.io`, Docker Hub and `pypi.org`. pip checks the hash of each package. `PIP_INDEX_URL` names a mirror; `PIP_CA_FILE` names a CA bundle. |
 | Output | None. The target exports no image and leaves no container. It adds only build cache. |
 | Not touched | The running stack, `.env`, `secrets/` and `state/`. |
@@ -617,9 +617,12 @@ A later login for an account that exists: `sh scripts/reauth-codex.sh <1|2|3|all
 The script stops one service. It moves `auth.json` to a backup with mode 0600.
 It runs the login and then starts the service again.
 `scripts/login-codex-account.sh` is for the prototype of [docs/codex-accounts.md](docs/codex-accounts.md). The account services do not use it.
-An existing quota-router setup can change its order with `python3 scripts/switch-codex-order.py 2-3-1 --dry-run`.
+Use `python3 scripts/switch-codex-order.py 2-3-1 --dry-run` to preview a new order when all three accounts are active.
+Use `scripts/codex-account.sh deactivate codex2 --dry-run` to preview removing an account from `codex-auto`.
+Activation adds an account at the end. The tool refuses to remove the last account.
+With one active account, the router sends requests to that account without a quota check.
 Remove `--dry-run` to request confirmation, save a backup and recreate only `codex-router`.
-Warning: applying the order can interrupt active requests and clears the router's quota cache.
+Warning: applying a change can interrupt active requests and clears the router's quota cache.
 [docs/codex-services.md](docs/codex-services.md) covers the required override, token mounts, one account and router limits.
 
 </details>
@@ -743,7 +746,7 @@ They run as the user `1000:1000` with no capability. They reach each other by se
 
 | Layer | Content |
 | --- | --- |
-| Base image | The upstream LiteLLM 1.110.2 image, pinned by index digest in `Dockerfile` and `docker-bake.hcl`. `BASE_IMAGE` names a mirror. |
+| Base image | The upstream LiteLLM 1.111.1 image, pinned by index digest in `Dockerfile` and `docker-bake.hcl`. `BASE_IMAGE` names a mirror. |
 | `image/hooks/` | The build copies these files to `/opt/litellm-gateway/image/hooks/`. `PYTHONPATH` names this directory. |
 | `image/routers/` | The build copies `quota_router.py` and `decision_router.py` to `/opt/litellm-gateway/image/routers/`. |
 
@@ -759,13 +762,13 @@ Warning: do not set `PYTHONPATH` in a Compose file. Another value turns the hook
 | `responses_tool_finish.py` | It preserves completion-only function arguments and gives a completed streamed chat answer with tool calls the finish reason `tool_calls`. |
 | `chatgpt_session_id.py` | It gives each request for a `chatgpt` deployment a stable session id, for the prompt cache. |
 | `chatgpt_auth_file.py` | It permits one ChatGPT account for each deployment. It is a prototype and off by default. |
-| `model_capability_ids.py` | It restores explicit GPT capability lookup keys on LiteLLM 1.109.1 and 1.110.2 without copying deployment prices. |
+| `model_capability_ids.py` | It restores explicit GPT capability lookup keys on LiteLLM 1.109.1, 1.110.2 and 1.111.1 without copying deployment prices. |
 
 The Responses-to-Chat bridge can drop function arguments that arrive only in completion events, observed with parallel Codex tool calls.
 `responses_tool_finish.py` emits those arguments once, from `response.function_call_arguments.done` or `response.output_item.done`.
 It keeps the call id, function name and sequential chat tool index. Calls that already delivered arguments stay unchanged.
 State belongs to each iterator and each call. Incomplete, failed and cancelled events stay unchanged. Completion events never end the stream early.
-Tests cover the hook with LiteLLM 1.101.0, 1.109.1 and 1.110.2. Remove it when the pinned upstream passes the regression tests without it.
+Tests cover the hook with LiteLLM 1.101.0, 1.109.1, 1.110.2 and 1.111.1. Remove it when the pinned upstream passes the regression tests without it.
 `tests/test_responses_tool_finish.py` checks synthetic event sequences. [tests/README.md](tests/README.md) gives the pinned-image test commands.
 Not verified: live parallel tool calls with this argument recovery hook.
 
@@ -839,6 +842,7 @@ For those tests, the test cases supply the description. The table also includes 
 | `scripts/install-ci-tools.sh` | Installs hash-pinned tools in a disposable CI job container. |
 | `scripts/update-upstream.py` | Prepares a stable upstream image update and opens a private Forgejo pull request after checks. |
 | `scripts/check-prereqs.sh` | Checks the host tools before installation or a pipeline run; refuses a missing hard requirement. |
+| `scripts/check-local-only-routes.py` | Exits with code 1 when a route of `LOCAL_ONLY_ROUTES` can reach a model outside the private network. |
 | `scripts/create-env.py` | Creates `.env` with random secrets and mode 0600; refuses to replace an existing file. |
 | `scripts/enable-anthropic.py` | Installs a separate Anthropic key or token without reading CLI credentials. |
 | `scripts/enable-codex.py` | Adds Codex routes after separate account logins; leaves tracked files unchanged. |
@@ -856,7 +860,8 @@ For those tests, the test cases supply the description. The table also includes 
 | `scripts/reauth-codex.sh` | Stops one account service, saves its token, logs in and starts it again; restores the old token after an incomplete login. |
 | `scripts/scan.sh` | Scans for secrets, host values and policy findings before publication or an image build. |
 | `scripts/setup-remotes.sh` | Creates or repairs the fetch-only `upstream` remote; `--check` changes nothing. |
-| `scripts/switch-codex-order.py` | Checks an existing router configuration, backs up its override and changes only the account order after confirmation. |
+| `scripts/switch-codex-order.py` | Checks an existing quota router and changes the order of active accounts after confirmation. |
+| `scripts/codex-account.sh` | Shows the active order or adds or removes an account from `codex-auto`. It does not change account services or login files. |
 | `scripts/sync-local-models.py` | Refreshes local model routes from endpoints and preserves cloud routes and the dedicated embedding route. |
 | `scripts/verify.py` | Checks authentication and model listing; optionally sends a small chat request. |
 | `scripts/git-hooks/dispatch` | Runs the hook from the current working tree; refuses a missing tracked hook or scanner. |
@@ -882,7 +887,9 @@ For those tests, the test cases supply the description. The table also includes 
 | `tests/test_decision_router.py` | Tests the prototype decision router with simulated responses, timeouts and route settings. |
 | `tests/test_host_separation.py` | Keeps host values out of the tracked gateway examples and Compose files. |
 | `tests/test_image.sh` | Checks a built gateway image with temporary containers and `--network none`. |
+| `tests/test_local_only_routes.py` | Checks that a local-only route has no path to a model outside the private network. |
 | `tests/test_login_copilot.sh` | Tests the Copilot login command offline with `--dry-run` and fake Docker. |
+| `tests/test_login_copilot_models.py` | Tests the models answer of the Copilot login offline; skipped without LiteLLM. |
 | `tests/test_model_capability_ids.py` | Checks GPT capability registration while keeping opaque deployment ids and prices separate. |
 | `tests/test_model_info.py` | Checks model capability and price entries for a model absent from the cost map. |
 | `tests/test_promotion.sh` | Tests promotion with local bare remotes and simulated GitHub responses. |
@@ -928,6 +935,7 @@ Compose and route settings (`.env`):
 | `LOCAL_EMBEDDING_MODEL` | Not set | Names the dedicated embedding model; requires `LOCAL_EMBEDDING_BASE`. |
 | `LOCAL_EMBEDDING_BASE` | Not set | Gives the dedicated embedding endpoint; requires `LOCAL_EMBEDDING_MODEL`. |
 | `LOCAL_EMBEDDING_PROVIDER` | First endpoint name | Selects the provider name of the dedicated embedding route. |
+| `LOCAL_ONLY_ROUTES` | Not set | Names comma-separated routes that must never reach a model outside the private network. |
 | `GATEWAY_IMAGE` | `litellm-gateway:local` | Selects the image of every service except `database`. |
 | `BASE_IMAGE` | The digest pin in `Dockerfile` | Selects the upstream image for a Compose build. Bake has the same pin. |
 | `COMPOSE_FILE` | Not set: Compose reads `compose.yaml` | Lists Compose files separated by `:`. Keep the host override file last. |
@@ -952,7 +960,7 @@ Build inputs (`scripts/build.sh`, `docker-bake.hcl` and `Dockerfile`):
 | --- | --- | --- |
 | `REGISTRY` | Empty | Adds the registry prefix to the image name. |
 | `IMAGE_NAME` | `litellm-gateway` | Sets the image name. |
-| `LITELLM_VERSION` | `1.110.2` | Sets the tag and LiteLLM version label; change it with `BASE_IMAGE`. |
+| `LITELLM_VERSION` | `1.111.1` | Sets the tag and LiteLLM version label; change it with `BASE_IMAGE`. |
 | `PORTABLE_VERSION` | Script: Git release description; direct bake: `0` | Sets the portable part of the image version. |
 | `TAG` | `<LITELLM_VERSION>-p<PORTABLE_VERSION>` | Sets the image tag. |
 | `BASE_IMAGE` | The pin in `docker-bake.hcl`, equal to `Dockerfile` | Selects the LiteLLM base image; a mirror must keep its digest. |

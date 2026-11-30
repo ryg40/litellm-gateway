@@ -9,7 +9,7 @@ This prototype is off by default and changes nothing in the supported design.
 
 LiteLLM 1.101.0, 1.103.0, 1.106.2, 1.106.4, 1.106.6 and 1.108.2 support one ChatGPT account for each process.
 The hook `image/hooks/chatgpt_auth_file.py` lets each `chatgpt` deployment name its own auth file.
-LiteLLM 1.109.1 and 1.110.2 have native `chatgpt_auth_file` transport support.
+LiteLLM 1.109.1, 1.110.2 and 1.111.1 have native `chatgpt_auth_file` transport support.
 The optional hook keeps stricter path, client-header, refresh-isolation and no-login rules.
 Unreviewed native implementations still stop startup when the hook is enabled.
 
@@ -51,7 +51,7 @@ The gateway configuration of the test stack must name the `chatgpt` deployments 
 ### Guard with the hook off
 
 Older upstream versions ignore `chatgpt_auth_file` with the hook off and can start the process-account login.
-Versions 1.109.1 and 1.110.2 support the key, but the local guard still requires an explicit choice of the stricter account policy.
+Versions 1.109.1, 1.110.2 and 1.111.1 support the key, but the local guard still requires an explicit choice of the stricter account policy.
 Guard: with the hook off, `sitecustomize.py` reads the configuration file of a proxy start
 (`--config`, `-c` or `CONFIG_FILE_PATH`) and its `include` files.
 When a deployment in `model_list` has the key, the interpreter stops at start with a message that names the switch.
@@ -90,7 +90,7 @@ With the hook off, those deployments use upstream behavior, which differs betwee
   LiteLLM merges `extra_headers` and `headers` of the request body into the request headers
   after `validate_environment()`. The hook returns a header object that sets the account values again after each merge,
   and `sign_request()` sets them once more as the last step before the request goes out.
-  Versions 1.109.1 and 1.110.2 copy headers before signing; the hook re-reads the guarded deployment file at that step.
+  Versions 1.109.1, 1.110.2 and 1.111.1 copy headers before signing; the hook re-reads the guarded deployment file at that step.
   Without that trusted deployment path or the original header object, `sign_request()` fails the request.
   The guarantee covers Chat Completions, Responses and, from 1.109.1, ChatGPT image generation.
   Image generation builds its headers without `sign_request()` and lets a client `chatgpt-account-id` header replace the
@@ -108,13 +108,13 @@ With the hook off, those deployments use upstream behavior, which differs betwee
 - A value that nests deeper than 32 levels, or a JSON text that is too deep for the parser, gives HTTP 400.
   The check cannot read such a value, so it refuses it.
 - On a LiteLLM version that is not in `TESTED_VERSIONS` of `image/hooks/litellm_versions.py`
-  (1.101.0, 1.103.0, 1.106.2, 1.106.4, 1.106.6, 1.108.2, 1.109.1 and 1.110.2),
+  (1.101.0, 1.103.0, 1.106.2, 1.106.4, 1.106.6, 1.108.2, 1.109.1, 1.110.2 and 1.111.1),
   `sitecustomize.py` stops the Python interpreter at start, with the switch on or off.
   `chatgpt_auth_file.install()` checks the same list.
-  With the switch on, `install()` also stops when upstream has the key, except on the reviewed native support of 1.109.1 and 1.110.2
-  (`REVIEWED_NATIVE_VERSIONS`). In 1.110.2 the native choice of the authenticator is `resolve_chatgpt_authenticator()`;
+  With the switch on, `install()` also stops when upstream has the key, except on the reviewed native support of 1.109.1, 1.110.2 and 1.111.1
+  (`REVIEWED_NATIVE_VERSIONS`). From 1.110.2 the native choice of the authenticator is `resolve_chatgpt_authenticator()`;
   the hook replaces both `validate_environment()` methods that call it.
-  The tests of `tests/test_chatgpt_auth_file.py` with this hook pass on 1.103.0, 1.109.1 and 1.110.2.
+  The tests of `tests/test_chatgpt_auth_file.py` with this hook pass on 1.103.0, 1.109.1, 1.110.2 and 1.111.1.
   The release records of 1.106.2, 1.106.4, 1.106.6 and 1.108.2 ([branches.md](branches.md)) name passing image checks.
   Not verified: the current hook on 1.101.0, 1.106.2, 1.106.4, 1.106.6 and 1.108.2. Their tests ran with the hook of their release.
 

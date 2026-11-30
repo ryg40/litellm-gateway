@@ -2,17 +2,20 @@
 # docs/image.md describes the paths, the targets and the build command.
 # The final stage has no RUN step, so a multi-platform build needs no emulation.
 
-# LiteLLM 1.110.2, index digest for linux/amd64 and linux/arm64.
+# LiteLLM 1.111.1, index digest for linux/amd64 and linux/arm64.
 # A CI system can give a mirror of the same digest.
-ARG BASE_IMAGE=ghcr.io/berriai/litellm@sha256:ef798594ca3db8d81bad2e1439f536f49b71fe095ee9f20416f5e149b4e22035
-# python:3.13-slim-bookworm, index digest. Used only to install pytest for the test target.
-ARG PYTHON_IMAGE=docker.io/library/python@sha256:2325bb286ec344af3e5898cc224b5844e2707ac6e26b1632516fd3edc84a5e26
+ARG BASE_IMAGE=ghcr.io/berriai/litellm@sha256:83ead050a8e93842f3468a6cad3c43a0abb267915cdc84a0db8354cfd42dfd7c
+# python:3.13.18-slim-trixie, index digest. Used only to install pytest for the test target.
+ARG PYTHON_IMAGE=docker.io/library/python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
 # Owner, mode and file times of the add-on files. This stage runs on the build
 # platform, so the RUN step needs no emulation. Owner root, read-only for all.
 # The file times become SOURCE_DATE_EPOCH: the layer then does not depend on
 # the checkout time. rewrite-timestamp only lowers newer times.
+# From LiteLLM 1.111.0 the base image runs as 65532; chown needs root. The final
+# stage does not inherit this user.
 FROM --platform=$BUILDPLATFORM ${BASE_IMAGE} AS addons
+USER 0:0
 ARG SOURCE_DATE_EPOCH=0
 COPY image/hooks/ /out/image/hooks/
 COPY image/routers/ /out/image/routers/
@@ -22,14 +25,14 @@ RUN --network=none chown -R 0:0 /out \
 
 FROM ${BASE_IMAGE} AS gateway
 ARG BASE_IMAGE
-ARG LITELLM_VERSION=1.110.2
+ARG LITELLM_VERSION=1.111.1
 ARG PORTABLE_VERSION=0
 ARG REVISION=unknown
 ARG CREATED=1970-01-01T00:00:00Z
 ARG SOURCE_URL=
 # BASE_NAME and BASE_DIGEST split BASE_IMAGE; docker-bake.hcl sets them.
 ARG BASE_NAME=ghcr.io/berriai/litellm
-ARG BASE_DIGEST=sha256:ef798594ca3db8d81bad2e1439f536f49b71fe095ee9f20416f5e149b4e22035
+ARG BASE_DIGEST=sha256:83ead050a8e93842f3468a6cad3c43a0abb267915cdc84a0db8354cfd42dfd7c
 
 # The layout under /opt/litellm-gateway mirrors the repo, so tests/conftest.py
 # finds the hooks at <root>/image/hooks in the test target.

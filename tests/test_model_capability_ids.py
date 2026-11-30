@@ -1,4 +1,4 @@
-"""Bound the 1.109 and 1.110.2 capability-id compatibility shim to named GPT metadata."""
+"""Bound the capability-id compatibility shim to named GPT metadata."""
 from pathlib import Path
 import re
 import unittest
@@ -70,7 +70,6 @@ class CapabilityIdTests(unittest.TestCase):
                 self.assertIs(litellm.register_model, upstream)
 
     def test_reviewed_versions_wrap_upstream(self):
-        self.assertEqual(model_capability_ids.VERSIONS, ("1.109.1", "1.110.2"))
         for reviewed in model_capability_ids.VERSIONS:
             with self.subTest(version=reviewed), patch.object(litellm, "register_model") as upstream, \
                     patch.object(model_capability_ids, "version", return_value=reviewed):

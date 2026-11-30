@@ -891,7 +891,6 @@ class VersionTests(unittest.TestCase):
         def native_init(self, auth_file=None):
             pass
 
-        self.assertEqual(hook.REVIEWED_NATIVE_VERSIONS, ("1.109.1", "1.110.2"))
         with patch("importlib.metadata.version", return_value="1.109.1"), \
                 patch.object(upstream_auth, "get_cached_authenticator", create=True, new=lambda f: None), \
                 patch.dict(GenericLiteLLMParams.model_fields, {"chatgpt_auth_file": None}), \

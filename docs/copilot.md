@@ -6,10 +6,10 @@ The service is off by default: `compose.copilot.yaml` is not in `COMPOSE_FILE`, 
 
 Tested with LiteLLM 1.103.0, with a stub in place of GitHub and the Copilot API.
 Observed with LiteLLM 1.103.0 and a real GitHub Copilot account: login, model listing and a streaming tool call work through the service.
-The service runs on the gateway image. The image pins LiteLLM 1.110.2 (`Dockerfile`).
-The image suite checks the configuration. Not verified: every configured model with a real Copilot account on LiteLLM 1.110.2.
+The service runs on the gateway image. The image pins LiteLLM 1.111.1 (`Dockerfile`).
+The image suite checks the configuration. Not verified: every configured model with a real Copilot account on LiteLLM 1.111.1.
 From LiteLLM 1.110.0 the provider sends the GitHub token of the login to the Copilot API. It makes no token exchange and keeps no `api-key.json` (upstream PR 50126).
-Tested with LiteLLM 1.110.2, with a stub in place of the Copilot API (section [Stub test of LiteLLM 1.110.2](#stub-test-of-litellm-11102)).
+Tested with LiteLLM 1.110.2 and 1.111.1, with a stub in place of the Copilot API (section [Stub tests of LiteLLM 1.110.2 and 1.111.1](#stub-tests-of-litellm-11102-and-11111)).
 Not verified: model availability and entitlement for your account.
 
 ## Design
@@ -38,7 +38,7 @@ These are per-operation timeouts of HTTPX, not one deadline for the whole call. 
 - The gateway continues. Its request to the service can end after 570 seconds with a timeout error, or succeed when the lookup fails first and the fallback address serves the account. Other routes are not affected.
 - During the stop the health check of the service can fail, and `docker compose ps` then shows `unhealthy`. Compose does not restart an unhealthy container. `docker compose restart copilot` ends the stop.
 
-Not verified in a run: a stalled lookup in this layout. The source of the LiteLLM 1.110.2 provider is the evidence.
+Not verified in a run: a stalled lookup in this layout. The source of the LiteLLM 1.110.2 provider is the evidence. Its file `authenticator.py` is the same in 1.111.1.
 
 ## The token files
 
@@ -53,7 +53,7 @@ The provider reads the directory from `GITHUB_COPILOT_TOKEN_DIR`.
 The provider sends `access-token` as the Bearer token of each Copilot request.
 The address of the API comes from `endpoints.api` of `https://api.github.com/copilot_internal/user`, then from `GITHUB_COPILOT_API_BASE`, then the default `https://api.githubcopilot.com`.
 The provider accepts only an `endpoints.api` address of a Copilot host of `github.com`.
-An `api-key.json` from LiteLLM 1.109.1 or earlier stays in the directory. LiteLLM 1.110.2 does not read it, and `GITHUB_COPILOT_API_KEY_URL` and `GITHUB_COPILOT_API_KEY_FILE` have no effect.
+An `api-key.json` from LiteLLM 1.109.1 or earlier stays in the directory. LiteLLM 1.110.2 and 1.111.1 do not read it, and `GITHUB_COPILOT_API_KEY_URL` and `GITHUB_COPILOT_API_KEY_FILE` have no effect.
 Keep `api-key.json` until the upgrade is accepted, as a precaution: a 1.109.1 service reads it as a cache of the Copilot key.
 Without the file, the 1.109.1 provider makes a new key. Its real prerequisites are a valid `access-token` and a working token exchange with GitHub.
 
@@ -65,15 +65,15 @@ Without an `access-token`, the provider can start a device flow. The flow blocks
 
 - With LiteLLM 1.103.0, at the start of the proxy, each `github_copilot/` entry started a flow of 3 attempts of 60 seconds. The proxy did not listen during that time. With 15 entries the start took up to 45 minutes.
 - The device code appears in the log of the container.
-- LiteLLM 1.110.2 refuses the flow in an event loop or a worker thread, as in the proxy. A request then fails at once with HTTP 400, "GitHub Copilot device-code login needs a human".
+- LiteLLM 1.110.2 and 1.111.1 refuse the flow in an event loop or a worker thread, as in the proxy. A request then fails at once with HTTP 400, "GitHub Copilot device-code login needs a human".
 
 `compose.copilot.yaml` sets `GITHUB_COPILOT_DEVICE_CODE_URL` to a dead local address. A flow then fails at once, and the service starts in its usual time.
 The login container does not get this value and uses GitHub.
 
-Warning: do not remove `GITHUB_COPILOT_DEVICE_CODE_URL` from the service. With LiteLLM 1.110.2 it is a second guard. Not verified: a path of the 1.110.2 provider that starts the flow outside an event loop.
+Warning: do not remove `GITHUB_COPILOT_DEVICE_CODE_URL` from the service. With LiteLLM 1.110.2 and 1.111.1 it is a second guard. Not verified: a path of the provider that starts the flow outside an event loop.
 
 With LiteLLM 1.103.0 and no token, the service dropped each entry at the start, and a login needed a recreate of the service.
-With LiteLLM 1.110.2 and no token, the service keeps its entries. It reads `access-token` at each request, so a login takes effect at the next request with no recreate.
+With LiteLLM 1.110.2 or 1.111.1 and no token, the service keeps its entries. It reads `access-token` at each request, so a login takes effect at the next request with no recreate.
 
 ## Set up
 
@@ -113,7 +113,7 @@ If the service starts first, Docker makes `state/copilot/` with the owner `root`
    The provider returns the token also when it cannot write the token file. The script then compares the file with the token, prints neither,
    and stops with `Token not stored` before it asks the models endpoint.
    The last line names the recreate of the service. That command is for a later login: at the first login the service does not exist until step 6.
-   With LiteLLM 1.110.2 the recreate is not necessary after a later login, but it does no harm.
+   From LiteLLM 1.110.2 the recreate is not necessary after a later login, but it does no harm.
    Each code is valid for one minute: the provider polls 12 times with 5 seconds between. It then shows a new code, 3 times in all.
    Enter the newest code. The provider polls only for the newest code, so an older code gives no login.
 
@@ -254,7 +254,7 @@ If the service starts first, Docker makes `state/copilot/` with the owner `root`
    Each vector had 1536 values. Not verified: a live request to `text-embedding-3-small`.
 
 After a change of `config/copilot.yaml`, recreate only the service: `docker compose up -d --force-recreate copilot`. The gateway needs no recreate.
-After a later login, the service of LiteLLM 1.110.2 uses the new token at the next request.
+After a later login, the service of LiteLLM 1.110.2 or 1.111.1 uses the new token at the next request.
 
 ## Routes and the alias contract
 
@@ -270,7 +270,7 @@ Embedding routes have no short alias. Clients use their pinned full names.
 
 The two examples hold ids from the LiteLLM 1.103.0 cost map for Claude Opus, Claude Sonnet, GPT-5, Codex and embeddings. They are placeholders: the account list of step 3 decides.
 The cost map of LiteLLM 1.109.1 does not have 9 of these ids (section [An id that the cost map does not have](#an-id-that-the-cost-map-does-not-have)).
-The cost map of LiteLLM 1.110.2 does not have the same 9 ids.
+The cost maps of LiteLLM 1.110.2 and 1.111.1 do not have the same 9 ids.
 A list can hold ids such as `claude-opus-4.6-fast`. In the example, `opus` points at `claude-opus-4.5`. Decide the target of `opus` after step 3. Not verified: the premium-request cost of a `-fast` id.
 
 Gateway entries:
@@ -303,8 +303,9 @@ Each request reached the stub on the expected path with `tool_choice`: `/respons
 In this test, the 9 ids differ from an id in the cost map in these points:
 
 - A non-stream request to `/v1/chat/completions` of the service returns the cost 0. A streamed response has no cost header.
-  With LiteLLM 1.110.2 (upstream PR 49467) a non-stream response for these ids has no `x-litellm-response-cost` header at all.
-  A stub test gave no header for `gpt-5.2` and `claude-sonnet-4.5`, and `3.25e-06` for `gpt-5-mini`, which has a cost-map row.
+  With LiteLLM 1.110.2 (upstream PR 49467) and 1.111.1 a non-stream response for these ids has no `x-litellm-response-cost` header at all.
+  A stub test of 1.110.2 gave no header for `gpt-5.2` and `claude-sonnet-4.5`, and `3.25e-06` for `gpt-5-mini`, which has a cost-map row.
+  A stub test of 1.111.1 gave no header for the 9 ids, and a cost for `gpt-5-mini` and `gpt-5.3-codex`, which have a cost-map row.
   An unknown cost gives no header. An entry with explicit zero prices (the `model_info` form below) still gives `x-litellm-response-cost: 0.0`
   on 1.110.2, as on 1.109.1. A stream has no cost header on either version. A rehearsal with a stub provider showed both.
 - Not verified: the cost of a streamed request, and of a request to `/v1/messages` or `/v1/responses`. Not verified: how the account counts the Copilot allowance.
@@ -372,7 +373,7 @@ Not verified: the full `/health` endpoint of a proxy can send one request for ea
 ## Failures
 
 The gateway lists the `copilot/*` routes in `/v1/models` in each case below: its entries do not depend on the token.
-To see the state, send a request. With LiteLLM 1.110.2 the service drops no entry for a token problem; `docker compose logs copilot | grep -c "ignoring and continuing"` counts entries that the service drops for another reason.
+To see the state, send a request. With LiteLLM 1.110.2 or 1.111.1 the service drops no entry for a token problem; `docker compose logs copilot | grep -c "ignoring and continuing"` counts entries that the service drops for another reason.
 
 | Event | Result | Action |
 | --- | --- | --- |
@@ -384,13 +385,14 @@ To see the state, send a request. With LiteLLM 1.110.2 the service drops no entr
 | Service `copilot` stopped | A request to `copilot/*` fails at the gateway with a connection error. Other routes continue. | `docker compose up -d copilot`. |
 
 Not verified in a run: the rows for a revoked token, a stalled lookup and a stopped service. Not verified: the status that the gateway gives for the HTTP 400 of the service.
-The stub test of LiteLLM 1.110.2 checked the first three rows. The repeated lookup and the other rows come from the source of the provider.
+The stub tests of LiteLLM 1.110.2 and 1.111.1 checked the first three rows. The repeated lookup and the other rows come from the source of the provider.
 The logs of the service and of the gateway show no token in the tested cases.
 
-### Stub test of LiteLLM 1.110.2
+### Stub tests of LiteLLM 1.110.2 and 1.111.1
 
-The test ran the service on the gateway image of LiteLLM 1.110.2 with `config/copilot.yaml`, the settings of `compose.copilot.yaml`
+Each test ran the service on the gateway image of that LiteLLM version with `config/copilot.yaml`, the settings of `compose.copilot.yaml`
 and a synthetic token, on an internal Docker network with no route to GitHub. A stub took the place of the Copilot API through `GITHUB_COPILOT_API_BASE`.
+Both versions gave these results. The test of 1.111.1 sent the chat request, streamed and non-streamed, to each chat and Codex entry, and an embeddings request to both embedding entries.
 
 - With a token: the service started in its usual time and dropped no entry. Streamed and non-streamed chat requests with a tool, a Codex request and an embeddings request each returned HTTP 200.
   Each request reached the stub with the GitHub token as the Bearer token: `/chat/completions`, `/responses` for the Codex id, `/embeddings`. `tool_choice` reached the stub.

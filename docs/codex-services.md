@@ -190,9 +190,13 @@ Sources of the input, cached-input and output prices: [OpenAI Sol model document
 These pages do not give a cache-write price. The cache-write prices come from the OpenRouter listing.
 Check model availability for each account before you add a route.
 
-The cost that the gateway records for a non-stream request on an explicit route `codexN/*` depends on the version of the account service.
-With a 1.109.1 account service it is 0 (header `x-litellm-response-cost: 0.0`, no key spend); with a 1.110.2 account service it is the configured price.
-Streams and each `codex-auto/*` request get the configured price with both versions. A rehearsal with a stub provider observed this. Not traced: the cause.
+The cost that the gateway records for a non-stream request to an account service depends on the version of that service.
+With a 1.109.1 account service it is 0 (header `x-litellm-response-cost: 0.0`, no key spend); with a 1.110.2 or 1.111.1 account service it is the configured price.
+The gateway takes the cost header of the account service when the answer has one (`get_response_cost_from_hidden_params()` in `cost_calculator.py`).
+This holds for the explicit routes `codexN/*` and for `codex-auto/*` with the native fallback. Rehearsals with a stub provider observed this.
+`codex-router` does not pass that header (`image/routers/quota_router.py`): through the router, each `codex-auto/*` request gets the configured price.
+Streams get the configured price too. A rehearsal with a stub provider observed these two results with 1.109.1 and 1.110.2.
+Not run with 1.111.1: a request through the router, and a stream on these routes.
 
 `codex-auto/*` uses the native fallback of LiteLLM. The three-account default is `codex3`, then `codex2`, then `codex1` (`max_fallbacks: 2`).
 With two accounts, the primary is `codex2` and the sole fallback is `codex1`.
@@ -202,17 +206,18 @@ Each `codex-auto` entry has `cooldown_time: 60` and `RateLimitErrorAllowedFails:
 
 Warning: a fallback cannot give allowance after all accounts reach their limits.
 
-### Responses ids across the 1.110.2 upgrade
+### Responses ids across an upgrade from 1.109.1
 
 A Responses id that the gateway gives to a key with no user and no team belongs to that key from LiteLLM 1.110.2 on.
 
-- Such a key loses its conversations at the gateway step. An id that it got from a 1.109.1 gateway gets HTTP 403, "This response id has no associated owner", from the 1.110.2 gateway.
-  An id that it got from a 1.110.2 gateway gets the same 403 after a rollback of the gateway to 1.109.1. The client must start the conversation again with the full input.
-- A key with a user keeps its ids in both directions.
+- Such a key loses its conversations at the gateway step. An id that it got from a 1.109.1 gateway gets HTTP 403, "This response id has no associated owner", from a 1.110.2 or 1.111.1 gateway.
+  An id that it got from a 1.110.2 or 1.111.1 gateway gets HTTP 403 after a rollback of the gateway to 1.109.1 (an id of 1.111.1 with another message). The client must start the conversation again with the full input.
+- Between 1.110.2 and 1.111.1, such a key keeps its ids in both directions.
+- A key with a user keeps its ids in both directions, between all three versions.
 - A direct call to an account service with its service key is not affected.
 - `codex-auto/*` refuses `previous_response_id` with each version ([Router behavior](#router-behavior)).
 
-A rehearsal with synthetic keys and a stub provider showed these results.
+Rehearsals with synthetic keys and a stub provider showed these results.
 
 ### Stable session id
 
@@ -229,9 +234,12 @@ The hook `image/hooks/chatgpt_session_id.py` sets that id in each proxy that has
 - Through the gateway, the routes `codexN/*` and `codex-auto/*` are `openai/` deployments. Such a deployment drops a top-level `litellm_session_id` of the client.
   Without Chat-to-Responses conversion, it sends `extra_body.litellm_session_id` to the next proxy as a top-level `litellm_session_id`.
   Here `extra_body` is the JSON key of the request body. With the OpenAI SDK, that is `extra_body={"extra_body": {"litellm_session_id": ...}}`.
-  LiteLLM 1.109.1 and 1.110.2 can select that conversion for GPT chat requests with tools and `reasoning_effort=xhigh`.
-  With LiteLLM 1.110.2 the conversion sends the system prompt as a `system` input item and no `instructions` (1.109.1 sent `instructions`); the hash covers that item.
-  An isolated stub probe with LiteLLM 1.110.2 showed this request shape. A conversation that started on 1.109.1 gets a new id once, so its first request after the upgrade can miss the prompt cache.
+  LiteLLM 1.109.1, 1.110.2 and 1.111.1 can select that conversion for GPT chat requests with tools and `reasoning_effort=xhigh`.
+  From LiteLLM 1.110.2 the conversion of the gateway sends the system prompt as a `system` input item and no `instructions` (1.109.1 sent `instructions`); the hash covers that item.
+  The account service sends that item to ChatGPT as a `developer` item. Other chat requests and Responses requests with `instructions` keep the prompt in `instructions`.
+  Isolated stub probes showed this request shape with LiteLLM 1.110.2 and 1.111.1. The requests that both versions accept had the same shape and the same id.
+  A conversation that started on 1.109.1 and uses the conversion gets a new id at the gateway step of the upgrade, so its first request after that step can miss the prompt cache.
+  With the services first, as in [operations.md](operations.md), this happens once. With a 1.111.1 gateway in front of a 1.109.1 account service, the older hook gives a third id.
   The stub sees the `session_id` header, not the cache hits of the provider.
   The conversion drops the extra session field. A later tool-disabled request can retain it, so the two requests can use different ids.
   An isolated fake-provider check reproduced this limit. This release does not fix it or establish a real cache-hit percentage.
@@ -279,8 +287,8 @@ So the routes of `config/gateway.codex.example.yaml` and of `scripts/enable-code
 The gateway passes the header of the router to its client as `llm_provider-x-codex-account`, not as `X-Codex-Account`.
 A check with LiteLLM 1.108.2 and a stub router showed this for streaming and non-streaming chat requests.
 
-`CODEX_ACCOUNT_ORDER` in `compose.codex.yaml` lists the account services in preference order. The default is `codex3,codex2,codex1`.
-The first name is the preferred account. The last name is the final fallback: the router never asks for its usage and mounts no token of it.
+`CODEX_ACCOUNT_ORDER` in `compose.codex.yaml` lists the active account services in preference order. The default is `codex3,codex2,codex1`.
+The first name is the preferred account. The last name is the final fallback, or the only route in single-account mode. The router does not ask for its usage or need its token mount.
 Each other account has a read-only token mount and its own block state.
 Without a `codex3` login, the default order skips it and uses `codex2`, then `codex1`. The mounts and health dependencies support two-account use.
 
@@ -308,7 +316,7 @@ python3 scripts/switch-codex-order.py 2-3-1
 ```
 
 The script shows the current and requested orders, then asks for confirmation.
-To return to account 3 first, use `3-2-1`. Spaces or full names also work: `2 3 1` or `codex2,codex3,codex1`.
+Give exactly the active accounts, so a reorder cannot add back a deactivated account. If all three are active, use `3-2-1` to return to account 3 first. Spaces or full names also work: `2 3 1` or `codex2,codex3,codex1`.
 
 ```sh
 python3 scripts/switch-codex-order.py --status
@@ -327,9 +335,9 @@ It serializes switches with `.local/.codex-order.lock` and refuses a second conc
 
 Before confirmation, the script checks the rendered configuration and the running container.
 It refuses native gateway routing, gateway fallbacks, a changed image or deployment settings, and missing read-only token mounts.
-The first two accounts need their existing token directory mounts; the final account needs no quota token.
-Thus `2-3-1` and `3-2-1` work with the default mounts.
-An order with account 1 first or second requires its read-only mount before using this script.
+Every account except the last needs its existing read-only token directory mount.
+With three active accounts, `2-3-1` and `3-2-1` work with the default mounts.
+An order with account 1 in a position other than last requires its read-only mount.
 The script never reads or changes login tokens.
 
 The apply command uses `--no-deps --no-build --pull never` and targets only `codex-router`.
@@ -340,7 +348,26 @@ A repeated request for the configured, running order changes nothing.
 If recreation or verification fails, the requested file and its backup remain.
 The script reports failure and makes no automatic rollback or second restart.
 Use `--status` and inspect the router before retrying or restoring the backup.
-Not verified: an actual live recreation through this helper. Its tests simulate recreation and use real Compose rendering.
+
+### Activate or deactivate an account
+
+```sh
+scripts/codex-account.sh status
+scripts/codex-account.sh deactivate codex2 --dry-run
+scripts/codex-account.sh deactivate codex2
+scripts/codex-account.sh activate codex2
+```
+
+Deactivation removes the account from `codex-auto` without changing the order of the other accounts.
+Activation adds the account at the end. Use the order switch if you want it earlier.
+Repeated activation or deactivation does not recreate the router if the active list already matches.
+These commands change routing only. They do not activate or deactivate OpenAI accounts, change explicit `codexN/*` routes, stop account services, or change login files or mounts.
+They share the order switch checks, backup, lock, and confirmation prompt. `--yes` skips the prompt.
+
+The script refuses to deactivate the last active account.
+Older images also refuse a one-account order. Before making that change, the script tests the exact router image in a temporary container with no network or production credentials.
+Deploy a router image with single-account support before removing the second-to-last account.
+With one account, the router makes no quota check and returns that account's response, including a 429, without trying another account.
 
 ### Router behavior
 

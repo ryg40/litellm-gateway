@@ -134,7 +134,7 @@ The image pins the LiteLLM base image by index digest ([image.md](image.md)).
    ```
 
 2. Verify the signature of the release with the cosign command of the upstream release notes, when cosign is available.
-   The signature of the pinned 1.110.2 digest passed this check (cosign from its container image, with the identity of the release notes).
+   The signature of the pinned 1.111.1 digest passed this check (cosign from its container image, with the identity of the release notes).
 3. Set `BASE_IMAGE` (with the index digest) and `LITELLM_VERSION` in `Dockerfile` and in `docker-bake.hcl`.
 4. Read the upstream change of the files that the hooks patch. `scripts/fetch-upstream.sh` gets the release for a comparison ([remotes.md](remotes.md)).
 5. Add the version to `TESTED_VERSIONS` in `image/hooks/litellm_versions.py`. The list is the same for all hooks.
@@ -166,6 +166,12 @@ A deployment that uses a released image sets `GATEWAY_IMAGE` to the new digest (
 A plain `docker compose up -d` (with or without `--build`) after a change of the image recreates all of them at once.
 It stops the gateway with its `stop_grace_period` of 60 seconds (`compose.yaml`), and each other service with the default of Docker: SIGTERM, then SIGKILL after 10 seconds.
 Recreate one service at a time instead, in the order below.
+
+The blocks use `--no-deps` and leave the container of `database` as it is. A new image of `database` in `compose.yaml` takes effect at the next plain `docker compose up -d`.
+Change the database in a step of its own, with the gateway stopped and after a dump: `docker compose stop gateway`, `docker compose up -d --no-deps database`, then `docker compose start gateway`.
+Do this before `start_run` or after the upgrade is accepted. In between, a new database container stops the blocks: it is not the one of the pin.
+A rehearsal started PostgreSQL 16.16 on the volume of 16.15, and LiteLLM 1.109.1, 1.110.2 and 1.111.1 ran on it.
+The three commands ran in a scratch Compose project with the 1.111.1 image: the gateway kept its container, and a key of before still worked.
 
 Run all blocks of the upgrade in one shell, in the directory of the deployment. Set `COMPOSE_FILE` (in the environment or in `.env`)
 to the Compose file list of the running containers (label `com.docker.compose.project.config_files`),
@@ -341,6 +347,7 @@ the option keeps the time with a Compose file that does not set it.
 
    Then stop the older gateway. The block writes the status of each step into `$run/stop-status`.
    A 1.109.1 gateway has no delivery rows, so this stop has no delivery query.
+   A 1.110.2 gateway has them; the newer gateway applies the rows that it leaves `pending`.
 
    ```sh
    (
@@ -399,12 +406,12 @@ A rehearsal of 1.109.1 to 1.110.2 on a copy of a database schema, with synthetic
 
 - 1.110.2 applies 8 new migrations (225 to 233). They touch only new or empty tables and drop the unused accounting event tables (upstream PR 49923).
 - 1.109.1 starts on the 1.110.2 schema. Its log names 8 migrations that are newer than its own, and it applies none. Its schema dump before and after the start is equal. Keys made by 1.110.2 work on it.
-- 1.110.2 writes spend through `LiteLLM_SpendLogDelivery` rows; 1.109.1 has no code for them. A row that is not `applied` when 1.109.1 takes over stays unapplied until a 1.110.x gateway runs again.
+- 1.110.2 writes spend through `LiteLLM_SpendLogDelivery` rows; 1.109.1 has no code for them. A row that is not `applied` when 1.109.1 takes over stays unapplied until a gateway of 1.110 or later runs again.
   1.110.2 writes spend in two steps: a delivery row, and its application one spend cycle later (each cycle about 10 to 15 seconds).
   Docker and Compose send SIGKILL 10 seconds after SIGTERM, unless `stop_grace_period` or `--timeout` gives a longer time. LiteLLM waits up to `GRACEFUL_SHUTDOWN_TIMEOUT` (default 30 seconds) for open requests.
   `compose.yaml` therefore sets `stop_grace_period: 60s` for the gateway; `tests/test_compose.sh` fails without it.
   A stop that ends with SIGKILL loses from the rollups the spend of the requests that finished in the last 30 seconds or so.
-  Some of them leave `pending` rows, which 1.109.1 never applies and a later 1.110.x gateway applies. Others leave no row at all: a missing row does not prove that no spend is lost.
+  Some of them leave `pending` rows, which 1.109.1 never applies and a gateway of 1.110 or later applies. Others leave no row at all: a missing row does not prove that no spend is lost.
   With a backlog of open requests, the default stop of 10 seconds killed the 1.110.2 gateway (exit code 137). A stop with `--timeout 60` drained the requests and exited with code 0, but cut the streams that still needed more than about 30 seconds after SIGTERM.
   A stop after the gateway was idle and two spend cycles had passed exited with code 0 in 2 seconds and applied all rows.
   A row becomes `parked` only for an undecodable payload or after 5 failed attempts, and no code moves it back to `pending`.
@@ -422,7 +429,31 @@ A rehearsal of 1.109.1 to 1.110.2 on a copy of a database schema, with synthetic
   of 20 finished requests only 10 reached the rollups, and no `pending` row was left for the others.
 - The dropped tables do not come back with an image rollback.
 
-Not verified: these steps on a database with real rows.
+Rehearsals of 1.111.1 on new databases, with synthetic keys and a stub provider, showed:
+
+- 1.111.1 applies 27 new migrations on a 1.109.1 database (225 to 252) and 19 on a 1.110.2 database (233 to 252).
+  The 27 include the 8 of 1.110.2, which drop the unused accounting event tables (the list above).
+  The 19 add tables and columns; their renames and drops touch only new tables of the same set.
+- 1.109.1 and 1.110.2 start on the 1.111.1 schema. Their logs name 27 and 17 newer migrations, and each applies none. The schema dumps before and after are equal.
+  Keys of each version work on the other two, and the spend of each key adds up.
+- Eight forms of a request (chat, Responses, Anthropic `/v1/messages` and Anthropic chat, with and without streaming) gave eight spend rows. The key spend and the daily spend were the sum of the costs, and each delivery row was `applied`.
+- A SIGKILL directly after a gateway wrote 12 delivery rows left them `pending`, with no key spend and no daily spend. 1.111.1 applied the rows of a killed 1.110.2 gateway, and 1.110.2 the rows of a killed 1.111.1 gateway, within 15 seconds.
+  The key spend, the daily spend and the spend rows then equaled the costs that the client saw.
+  1.109.1 left 12 such rows `pending` for 45 seconds and through a clean stop. The next 1.111.1 gateway applied them within 12 seconds.
+- A stop of 1.111.1 with the same backlog and a grace period of 60 seconds exited with code 0 after 32 seconds. The 28 finished requests were in the key spend, the daily spend and the spend rows. The 2 requests of 45 seconds got HTTP 500.
+  A control with 10 seconds: the stop killed the gateway (exit code 137). Of 20 finished requests, 16 left a spend row and a `pending` delivery row, and 4 left no row. The key spend and the daily spend were 0.
+- The blocks of this page read `in_flight_requests` of `/health/backlog`, the log line `Application shutdown complete` and the states of the delivery rows. 1.111.1 gives all three in the form of 1.110.2.
+
+LiteLLM 1.111.0 changes these results for a client:
+
+- A chat message without a `role` gets HTTP 400, "Missing required parameter" (upstream PR 51124). Before, it counted as a message of the assistant. A message with a key that only an assistant has, for example `tool_calls`, still does.
+- `/v1/messages` of the provider `anthropic` uses the native (Rust) client ([anthropic.md](anthropic.md)).
+- A deployment gives its Messages parameters to `/v1/messages`, and the cost map fills model capabilities (upstream PR 51834). No deployment of the example configurations sets such a parameter. Not verified: the effect of one.
+
+The other changes of 1.111.0 that upstream marks as breaking concern transcription costs, RAG and vector stores, Vertex locations, the image layout ([image.md](image.md)), MCP, FIPS mode, usage-based routing and single sign-on.
+The example configurations use none of them except the image.
+
+The blocks of this page also ran with the 1.111.1 image: the end of "Roll the gateway back" gives the result. Not verified: these steps on a database with real rows.
 
 ### Roll the gateway back
 
@@ -550,7 +581,7 @@ and with `UPGRADE_RUN` set to the run directory of the upgrade. Each block write
 
    - The stop is not clean: `exit=137` is a kill, `exit=unknown` a missing container, `marker=1` no shutdown line from this stop,
      and `export` or `counts` other than 0 no reading of the delivery rows.
-   - Rows are `pending`: only a 1.110.x gateway applies them. Rows are `parked`: no code moves them back to `pending`.
+   - Rows are `pending`: only a gateway of 1.110 or later applies them. Rows are `parked`: no code moves them back to `pending`.
    - The export holds rows, or the counts have no `applied` row: the two readings contradict each other or the canary.
    - The canary spend is `DIFFERENT`, also with `pending` rows: rows of other keys do not explain the canary.
    - A file is missing or malformed, or the totals have no reading: a missing reading is not a zero.
@@ -593,13 +624,13 @@ and with `UPGRADE_RUN` set to the run directory of the upgrade. Each block write
    )
    ```
 
-7. Tell the owners of keys without a user that the older gateway refuses the Responses ids that 1.110.2 made for them. Then delete the canary key.
+7. After a rollback to 1.109.1, tell the owners of keys without a user that the older gateway refuses the Responses ids that the newer gateway made for them. Then delete the canary key.
 
 The other services have no database step: recreate each one with the image of `$UPGRADE_RUN/gateway-image`, the exported `COMPOSE_PROJECT_NAME` and `--no-deps --no-build --timeout 60`.
 For `copilot`, keep `state/copilot/api-key.json` as a precaution. The 1.109.1 provider reads it as a cache of the Copilot key; without the file, it makes a new key.
 The real prerequisites of a 1.109.1 Copilot service are a valid `access-token` and a working token exchange with GitHub when the cached key is missing or expired.
 
-Warning: the older gateway does not bring back the dropped accounting tables and does not serve Skills Hub rows. A dump restore loses each later write.
+Warning: a 1.109.1 gateway does not bring back the dropped accounting tables and does not serve Skills Hub rows. A dump restore loses each later write.
 
 The 14 blocks of the backup, the upgrade and the rollback, and the stream check of [copilot.md](copilot.md), step 9, ran as written in a scratch Compose project:
 its own project name, port, volume and run directories, a stub in place of ChatGPT and the Copilot API,
@@ -630,6 +661,18 @@ The local build ran with `GATEWAY_IMAGE` set to a scratch name. The comparison o
 - Earlier scratch drills ran the drill collision, the stopped gateway, the runs in the same second, the cost 0, the HTTP 500 and the readiness limit against earlier forms of these blocks.
   They also found errors that these blocks no longer have: an invalid Compose project name, `set -e` without effect in a `&&` list,
   a database wait that the temporary Postgres server passed, a two-line image list of `config --images`, and an exit value on two lines.
+
+With the 1.111.1 gateway image as `NEW_IMAGE`, 13 of the 14 blocks and the stream check ran as written in such a project two times:
+with the 1.110.2 and with the 1.109.1 gateway image as the older image. These runs had no stale `OLD_IMAGE`, no decoys and no failure cases.
+Each block ended with status 0 and without a `STOP` line.
+
+- Upgrade: the restore drill verified the dump, the older gateway stopped with `stop=0 exit=0 log=0 marker=0`,
+  and 1.111.1 applied 19 migrations on the 1.110.2 database and 27 on the 1.109.1 database.
+  The Copilot check gave `curl=ok HTTP 200 tool=ok end=ok` for both routes, in front of the older and of the newer gateway.
+- Rollback: baselines `0|0|0`, 3 priced canary requests, all six stop values 0, `match` and `GO`.
+  The older gateway charged its canary request, and a key of before the upgrade still worked.
+
+Not run with the 1.111.1 image: the block of the local build, the failure cases and the stub tests of the list above. The text of the blocks did not change.
 
 Not run: these steps on the live database with real traffic, a real `parked` or `pending` row in step 5, a kill or a removed container before the stop outside the stub test,
 the real ChatGPT and Copilot APIs, and the recreate of a local-build stack.

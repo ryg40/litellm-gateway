@@ -7,10 +7,17 @@ The credential is an Anthropic API key or a separate OAuth token of a subscripti
 ## Permission
 
 LiteLLM 1.101.0 recognizes the prefixes of Anthropic OAuth tokens and sets a bearer authorization header.
-The image pins LiteLLM 1.110.2 (`Dockerfile`).
+The image pins LiteLLM 1.111.1 (`Dockerfile`).
 A historical check in the 1.108.2 image with a fake token and no network gave `authorization: Bearer` and no `x-api-key` for a key that starts with `sk-ant-oat`.
-The same check with `AnthropicConfig.validate_environment()` in the 1.110.2 image with a fake token and no network gave the same result.
-Not verified: a request to Anthropic with LiteLLM 1.110.2.
+In LiteLLM 1.111.1 the native (Rust) client sends the `/v1/messages` requests of this provider; the other request forms stay on the Python client.
+A check in the 1.110.2 and 1.111.1 images sent requests with fake keys to a stub in place of Anthropic, on a network with no route to the outside:
+`/v1/messages` and `/v1/chat/completions` with and without streaming, `/v1/responses` and the token count, with and without `api_base`.
+
+- A key that starts with `sk-ant-oat` gives `authorization: Bearer`, the OAuth value in `anthropic-beta` and no `x-api-key`.
+- An API key gives `x-api-key` and no `authorization`.
+- A beta header of the client stays. The gateway key of the client reaches the provider in no case.
+
+Not verified: a request to Anthropic with LiteLLM 1.111.1.
 This technical support does not give permission to use a subscription through a third-party tool.
 Use an Anthropic API key if your subscription does not permit this use.
 

@@ -2,8 +2,8 @@
 
 CODEX_ACCOUNT_ORDER lists the account services in preference order. The default is
 codex3,codex2,codex1. Each account but the last has a usage check and a block
-state. The last account is the final fallback: the router never asks for its
-usage and never spends its allowance on a guess.
+state. The last account is the final fallback, or the only target if one account
+is configured. The router never asks for its usage.
 """
 import asyncio
 from contextlib import asynccontextmanager
@@ -43,8 +43,8 @@ def account_order(value=None):
     """The account names of CODEX_ACCOUNT_ORDER, first preferred, last the final fallback."""
     text = DEFAULT_ORDER if value is None else value
     names = [name.strip() for name in text.split(",") if name.strip()]
-    if len(names) < 2 or len(set(names)) != len(names) or not all(ACCOUNT_NAME.fullmatch(n) for n in names):
-        raise RuntimeError("CODEX_ACCOUNT_ORDER must list two or more distinct names of the form codexN")
+    if not names or len(set(names)) != len(names) or not all(ACCOUNT_NAME.fullmatch(n) for n in names):
+        raise RuntimeError("CODEX_ACCOUNT_ORDER must list one or more distinct names of the form codexN")
     return names
 
 
@@ -256,11 +256,11 @@ class Router:
         accounts = {name: quota.state() for name, quota in self.quotas.items()}
         accounts[self.order[-1]] = {"blocked_until": 0, "block_reason": None, "blocked_since": None,
                                     "logged_in": None, "usage_checked": False}
-        first = self.quotas[preferred]
+        first = accounts[preferred]
         return {"preferred_account": preferred, "selected_account": selected, "order": self.order,
                 "accounts": accounts,
-                f"{preferred}_blocked_until": first.blocked_until,
-                "block_reason": first.block_reason, "blocked_since": iso(first.blocked_since),
+                f"{preferred}_blocked_until": first["blocked_until"],
+                "block_reason": first["block_reason"], "blocked_since": first["blocked_since"],
                 "quota_cache_seconds": CACHE_SECONDS}
 
 

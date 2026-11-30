@@ -31,8 +31,11 @@ class OrderTests(unittest.TestCase):
     def test_custom_order(self):
         self.assertEqual(router.account_order(" codex1 ,codex2"), ["codex1", "codex2"])
 
+    def test_single_account_order(self):
+        self.assertEqual(router.account_order("codex1"), ["codex1"])
+
     def test_rejects_bad_orders(self):
-        for value in ("codex2", "codex2,codex2", "codex2,other", "codex0,codex1", ""):
+        for value in ("codex2,codex2", "codex2,other", "codex0,codex1", "", ","):
             with self.subTest(value=value), self.assertRaises(RuntimeError):
                 router.account_order(value)
 
@@ -351,6 +354,28 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(calls, ['codex1', 'codex2'])
         self.assertEqual(set(self.quotas), {'codex1'})
 
+    def test_single_account_returns_its_429_without_fallback(self):
+        result, calls = self.invoke([(429, b'{}')], order="codex1")
+        self.assertEqual(result.status_code, 429)
+        self.assertEqual(calls, ["codex1"])
+        self.assertEqual(result.headers["x-codex-account"], "codex1")
+        self.assertEqual(self.quotas, {})
+
+    def test_single_account_status(self):
+        with patch.dict("os.environ", {"CODEX_MASTER_KEY": "test-key", "CODEX_ACCOUNT_ORDER": "codex1"}), \
+                TestClient(router.app) as client:
+            result = client.get("/routing/status", headers={"Authorization": "Bearer test-key"})
+        self.assertEqual(result.status_code, 200)
+        body = result.json()
+        self.assertEqual(body["order"], ["codex1"])
+        self.assertEqual(body["preferred_account"], "codex1")
+        self.assertEqual(body["selected_account"], "codex1")
+        self.assertEqual(set(body["accounts"]), {"codex1"})
+        self.assertFalse(body["accounts"]["codex1"]["usage_checked"])
+        self.assertEqual(body["codex1_blocked_until"], 0)
+        self.assertIsNone(body["block_reason"])
+        self.assertIsNone(body["blocked_since"])
+
     def test_previous_default_is_an_explicit_custom_order(self):
         result, calls = self.invoke([(429, b'{}'), (429, b'{}'), (200, b'{}')],
                                     order='codex2,codex3,codex1')
@@ -499,7 +524,7 @@ class TimeoutTests(unittest.TestCase):
                         pass
 
     def test_rejects_bad_order(self):
-        with patch.dict('os.environ', {'CODEX_MASTER_KEY': 'test-key', 'CODEX_ACCOUNT_ORDER': 'codex2'}):
+        with patch.dict('os.environ', {'CODEX_MASTER_KEY': 'test-key', 'CODEX_ACCOUNT_ORDER': ''}):
             with self.assertRaises(RuntimeError):
                 with TestClient(router.app):
                     pass

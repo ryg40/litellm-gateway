@@ -62,12 +62,13 @@ print("RESULT " + json.dumps(out, default=str))
 SWAP_DRIVER = r'''
 import asyncio, json, sys
 import litellm
+from importlib import import_module
 from litellm import Router
-from litellm.litellm_core_utils.get_model_cost_map import refetch_model_cost_map
 from litellm.proxy import proxy_server
 
 NEW = "gpt-6.1-gateway-test-unknown"
 router = Router(model_list=json.loads(sys.argv[1]), num_retries=0)
+reload = import_module("litellm.litellm_core_utils.get_model_cost_map")
 
 def costs():
     found = {}
@@ -78,9 +79,18 @@ def costs():
     return found
 
 out = {"before": costs(), "map_before": id(litellm.model_cost)}
-fresh = asyncio.run(refetch_model_cost_map(url=litellm.model_cost_map_url))
-out["fresh_has"] = NEW in fresh.model_cost_map
-proxy_server._swap_in_model_cost_map(fresh.model_cost_map)
+# Up to 1.110 the endpoint adopts the map that the fetch returns. From 1.111 the fetch
+# adopts it, and returns only its size: look at the map before the registrations.
+adopted = []
+if not hasattr(proxy_server, "_swap_in_model_cost_map"):
+    adopt = reload.adopt_model_cost_map
+    reload.adopt_model_cost_map = lambda new: (adopted.append(NEW in new), adopt(new))[1]
+fresh = asyncio.run(reload.refetch_model_cost_map(url=litellm.model_cost_map_url))
+if hasattr(proxy_server, "_swap_in_model_cost_map"):
+    adopted.append(NEW in fresh.model_cost_map)
+    proxy_server._swap_in_model_cost_map(fresh.model_cost_map)
+out["adopted"] = len(adopted)
+out["fresh_has"] = any(adopted)
 out["map_after"] = id(litellm.model_cost)
 out["info"] = dict(litellm.get_model_info(NEW))
 out["after"] = costs()
@@ -341,7 +351,7 @@ class ModelInfoTemplateTest(unittest.TestCase):
                 self.assertEqual(result["after"][name], result["before"][name])
 
     def test_gpt_6_2_routes_pass_the_check_on_the_installed_version(self):
-        # The cost maps of 1.109.1 and 1.110.2 have no gpt-6.2-sol or gpt-6.2-astra row,
+        # The cost maps of 1.109.1, 1.110.2 and 1.111.1 have no gpt-6.2-sol or gpt-6.2-astra row,
         # so only model_capability_ids gives the bare ids their capabilities. No mock of
         # the version: a gate that skips the pinned version fails here.
         entries = [entry for entry in json.loads((ROOT / "config/gateway.codex.example.yaml").read_text())["model_list"]
@@ -367,6 +377,7 @@ class ModelInfoTemplateTest(unittest.TestCase):
         entries = self.example["gateway_openai"]["model_list"]
         self.assertEqual([("model_info" in entry) for entry in entries], [True, False])
         result = run(entries, SWAP_DRIVER)
+        self.assertTrue(result["adopted"], "the reload adopted no map")
         self.assertFalse(result["fresh_has"], f"the cost map has {NEW}: use another example model")
         self.assertNotEqual(result["map_before"], result["map_after"], "the cost map was not replaced")
         for key, rate in PRICES.items():

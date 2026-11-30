@@ -168,6 +168,7 @@ Old personal identities or old wording can stop that check. Fix the publication 
 | `portable-v0.9.0` | `70e33b2f` | 2026-11-07 | LiteLLM 1.108.2; the image sets `LITELLM_TELEMETRY_DISABLED`; 237 tests and 455 subtests pass; image, shell, Compose and publication checks pass |
 | `portable-v0.10.0` | `4a345cc9` | 2026-11-13 | LiteLLM 1.109.1; security dependency pins and guarded Codex order switch; superseded by 0.10.1 because a tagged source breaks the promotion test fixture |
 | `portable-v0.10.1` | `13fc5c0b` | 2026-11-13 | Isolated promotion fixture; tagged-clone CI passes with 266 tests and 472 subtests; 22 image tests skip; source-only publication |
+| `portable-v0.11.0` | `872c80ac` | 2026-11-20 | LiteLLM 1.110.2; offline mode, a stop grace period of 60 seconds for the gateway, and the breaking changes of 1.110.0 accounted for; source-only publication |
 
 Tags before the public root are private only and never leave the private server.
 

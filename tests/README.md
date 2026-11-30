@@ -16,20 +16,23 @@ The image does not contain `pytest`. Install it once into a separate directory:
 
 ```
 mkdir -p /tmp/litellm-pytest
-docker run --rm -v /tmp/litellm-pytest:/pt python:3.13-slim-bookworm \
+docker run --rm -v /tmp/litellm-pytest:/pt python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 \
   pip install --no-cache-dir --target /pt pytest
 ```
 
 Run the commands from the repository root.
 
-## LiteLLM 1.110.2 (pinned in `Dockerfile` and `docker-bake.hcl`)
+## LiteLLM 1.111.1 (pinned in `Dockerfile` and `docker-bake.hcl`)
+
+From LiteLLM 1.111.0 the image runs as `65532`, which cannot read a private file of the checkout,
+for example `.local/host-values.deny`. The command therefore sets your user.
 
 ```
-docker run --rm --network none --entrypoint python \
+docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp --entrypoint python \
   -v "$PWD":/w:ro -v /tmp/litellm-pytest:/pt:ro \
   -e PYTHONPATH=/pt:/w/image/hooks -e PYTHONDONTWRITEBYTECODE=1 \
   -e LITELLM_LOCAL_MODEL_COST_MAP=True -w /w \
-  ghcr.io/berriai/litellm@sha256:ef798594ca3db8d81bad2e1439f536f49b71fe095ee9f20416f5e149b4e22035 \
+  ghcr.io/berriai/litellm@sha256:83ead050a8e93842f3468a6cad3c43a0abb267915cdc84a0db8354cfd42dfd7c \
   -m pytest -p no:cacheprovider -q tests
 ```
 
@@ -114,8 +117,8 @@ sh tests/test_reauth_codex.sh
 
 ## Codex account-order switch
 
-`tests/test_switch_codex_order.py` tests the switch with synthetic host files and simulated Docker operations.
-It checks both directions, confirmation, a dry run, backups, file permissions, token mounts, deployment differences and failure handling.
+`tests/test_switch_codex_order.py` tests order and account changes with synthetic host files and simulated Docker operations.
+It checks activation, deactivation, the single-account image guard, confirmation, a dry run, backups, token mounts, deployment differences and failure handling.
 One check uses real `docker compose config` to prove that only the order changes with a `!override` volume list.
 It starts no container, reads no host token and changes no running service.
 The tests need Python's standard library; the real rendering check also needs Docker Compose.
