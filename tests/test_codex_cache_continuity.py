@@ -156,6 +156,12 @@ sys.exit(run_server())
             process, base = cls.start_proxy(name, config, account.dir)
             cls.bases[name] = base
             processes.append((process, base))
+        # The codex3 account service with the instructions hook off: the body that LiteLLM sends without it.
+        config = yaml.safe_load((ROOT / "config/codex.yaml").read_text())
+        config["general_settings"]["master_key"] = cls.key
+        process, cls.hook_off_base = cls.start_proxy("codex3-hook-off", config, cls.accounts["codex3"].dir,
+                                                     {"CHATGPT_INSTRUCTIONS_HOOK": "off"})
+        processes.append((process, cls.hook_off_base))
         for process, base in processes:
             cls.wait_ready(process, base)
 
@@ -224,7 +230,7 @@ sys.exit(run_server())
             cls.wait_ready(process, base)
 
     @classmethod
-    def start_proxy(cls, name, config, token_dir):
+    def start_proxy(cls, name, config, token_dir, extra_env=None):
         path = cls.root / f"{name}.yaml"
         path.write_text(yaml.safe_dump(config))
         log = open(cls.root / f"{name}.log", "w+")
@@ -237,6 +243,7 @@ sys.exit(run_server())
                     "CHATGPT_API_BASE": cls.upstream.base, "CODEX_MASTER_KEY": cls.key,
                     "LITELLM_MASTER_KEY": cls.key, "LITELLM_LOCAL_MODEL_COST_MAP": "True",
                     "LITELLM_TELEMETRY": "False", "LITELLM_DISABLE_NO_REDIS_WARNING": "true"})
+        env.update(extra_env or {})
         process = subprocess.Popen(
             [sys.executable, str(cls.start_script),
              "--config", str(path), "--host", "127.0.0.1", "--port", str(port)],
@@ -321,11 +328,119 @@ sys.exit(run_server())
             self.assertNotIn("session_id", request["body"])
             self.assertEqual(request["body"]["stream"], True)
             self.assertIn(FIRST["content"], json.dumps(request["body"]["input"]))
+            self.assert_instructions(request["body"], model)
             if tools:
                 self.assertEqual([tool["name"] for tool in request["body"]["tools"]], ["probe"])
                 self.assertEqual(request["body"]["tool_choice"], "required")
                 self.assertEqual(request["body"]["reasoning"]["effort"], "xhigh")
         return expected
+
+    def assert_instructions(self, body, model):
+        # For gpt-6.2-sol and gpt-6.2-astra the account proxies send the base instructions
+        # as the first input item. Other models keep the instructions field.
+        if model in ("gpt-6.2-sol", "gpt-6.2-astra"):
+            self.assertNotIn("instructions", body)
+            first = body["input"][0]
+            self.assertEqual((first["type"], first["role"]), ("message", "developer"))
+            self.assertTrue(first["content"][0]["text"].startswith("You are Codex"))
+        else:
+            self.assertTrue(body["instructions"].startswith("You are Codex"))
+            self.assertFalse(any(isinstance(item, dict) and "You are Codex" in json.dumps(item)
+                                 for item in body["input"]))
+
+    def raw_post(self, base, path, body):
+        self.upstream.requests.clear()
+        self.transport.attempts.clear()
+        with httpx.Client(timeout=60, trust_env=False) as client:
+            response = client.post(base + "/v1/" + path, json=body,
+                                   headers={"Authorization": "Bearer " + self.key})
+        self.assertEqual(response.status_code, 200, response.text[-1000:])
+        self.assertTrue(self.upstream.requests, "no fake-provider request")
+        return copy.deepcopy(self.upstream.requests)
+
+    def test_unsafe_prompt_cache_keys_become_an_ascii_header_on_each_path(self):
+        # A key that is not printable ASCII, has a control character or is long becomes
+        # its SHA-256 digest; an explicit session id of the client stays first.
+        import hashlib
+        keys = ("caf\u00e9", "key\r\nX-Other: 1", "k" * 5000)
+        chat = {"messages": [SYSTEM, FIRST], "stream": False}
+        responses = {"input": [{"role": "user", "content": FIRST["content"]}], "stream": False}
+        converted = {**self.body("gpt-6-sol", tools=TOOLS, tool_choice="required",
+                                 reasoning_effort="xhigh"), "stream": False}
+        paths = (("account chat", self.bases["codex3"], "chat/completions", {**chat, "model": "gpt-6.2-sol"}),
+                 ("account responses", self.bases["codex3"], "responses", {**responses, "model": "gpt-6.2-sol"}),
+                 ("router chat", self.quota_base, "chat/completions", {**chat, "model": "gpt-6-luna"}),
+                 ("router responses", self.quota_base, "responses", {**responses, "model": "gpt-6-luna"}),
+                 ("gateway converted", self.gateways["quota"], "chat/completions", converted),
+                 ("gateway chat", self.gateways["quota"], "chat/completions", {**chat, "model": "codex-auto/luna"}))
+        for key in keys:
+            expected = hashlib.sha256(key.encode()).hexdigest()
+            for name, base, path, body in paths:
+                with self.subTest(path=name, key=key[:12]):
+                    requests = self.raw_post(base, path, {**body, "prompt_cache_key": key})
+                    self.assertEqual([request["session_id"] for request in requests], [[expected]] * len(requests))
+                    for request in requests:
+                        self.assertNotIn("prompt_cache_key", request["body"])
+        for name, base, path, body in paths[:4]:
+            with self.subTest(path=name, explicit=True):
+                requests = self.raw_post(base, path, {**body, "prompt_cache_key": keys[0],
+                                                      "litellm_session_id": "caller-session"})
+                self.assertEqual([request["session_id"] for request in requests], [["caller-session"]] * len(requests))
+
+    def test_extra_body_overrides_reach_chatgpt_as_without_the_hook(self):
+        # LiteLLM merges the JSON key extra_body after the provider transformation. When it
+        # sets instructions, input or model, the account service sends the body that LiteLLM
+        # sends without the hook: the same keys, values and key order as the service with
+        # CHATGPT_INSTRUCTIONS_HOOK=off, and no developer item that the hook added.
+        from litellm.llms.chatgpt.common_utils import get_chatgpt_default_instructions
+
+        base = get_chatgpt_default_instructions()
+        user = {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "replaced"}]}
+        client = {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": base}]}
+
+        def send(model, extra, **fields):
+            request = {"model": model, "input": "synthetic", **fields, "extra_body": extra}
+            body = self.raw_post(self.bases["codex3"], "responses", request)[-1]["body"]
+            expected = self.raw_post(self.hook_off_base, "responses", request)[-1]["body"]
+            self.assertEqual(list(body), list(expected))
+            self.assertEqual(json.dumps(body), json.dumps(expected))
+            return body
+
+        for model in ("gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna", "gpt-6.1-terra"):
+            for text in ("Synthetic rules.", ""):
+                with self.subTest(model=model, instructions=text):
+                    body = send(model, {"instructions": text})
+                    self.assertEqual(body["instructions"], text)
+                    self.assertEqual([item.get("role") for item in body["input"]], ["user"])
+                    self.assertNotIn("You are Codex", json.dumps(body))
+        with self.subTest(case="input only"):
+            body = send("gpt-6.2-sol", {"input": [user]})
+            self.assertEqual(body["input"], [user])
+            self.assertTrue(body["instructions"].startswith("You are Codex"))
+        for model, target in (("gpt-6.2-sol", "gpt-6-luna"), ("gpt-6-luna", "gpt-6.2-sol")):
+            with self.subTest(model=model, target=target):
+                body = send(model, {"model": target})
+                self.assertEqual(body["model"], target)
+                self.assertTrue(body["instructions"].startswith("You are Codex"))
+                self.assertEqual([item.get("role") for item in body["input"]], ["user"])
+        with self.subTest(case="client text before the base text"):
+            body = send("gpt-6.2-sol", {"model": "gpt-6-luna"}, instructions=f"Before.\n\n{base}")
+            self.assertEqual(body["instructions"], f"Before.\n\n{base}")
+            self.assertEqual([item.get("role") for item in body["input"]], ["user"])
+        for fields, extra in (({"reasoning": {"effort": "low"}}, {"instructions": ""}),
+                              ({"max_output_tokens": 128}, {"input": [user]}),
+                              ({"max_output_tokens": 128, "reasoning": {"effort": "low"}}, {"model": "gpt-6-luna"})):
+            with self.subTest(fields=fields, extra=extra):
+                body = send("gpt-6.2-sol", extra, **fields)
+                self.assertLess(list(body).index(next(iter(fields))), list(body).index("instructions"))
+        with self.subTest(case="client developer item with the base text"):
+            body = send("gpt-6.2-sol", {"instructions": ""}, input=[client, user])
+            self.assertEqual(body["input"], [client, user])
+        with self.subTest(case="no override"):
+            body = self.raw_post(self.bases["codex3"], "responses", {
+                "model": "gpt-6.2-sol", "input": "synthetic", "extra_body": {"max_output_tokens": 9}})[-1]["body"]
+            self.assert_instructions(body, "gpt-6.2-sol")
+            self.assertEqual(body["max_output_tokens"], 9)
 
     def test_native_three_accounts_keep_primary_and_header_for_every_alias(self):
         for alias, model in ALIASES.items():
@@ -463,6 +578,32 @@ sys.exit(run_server())
             requests, _ = self.post(self.gateways["quota"], self.body("luna", grown, litellm_session_id="caller-session"))
             self.assertEqual(self.names(requests), ["codex3"])
             self.assert_boundary(requests, "gpt-6-luna")
+
+    def test_quota_gateway_prompt_cache_key_is_the_header_for_each_job(self):
+        # Two jobs with one stable system prompt and tools and another first task: the
+        # prompt_cache_key of the client, not the first user message, picks the header.
+        other = {"role": "user", "content": "another first question"}
+        for first in (FIRST, other):
+            for grown in (False, True):
+                body = self.body("gpt-6-sol", grown, tools=TOOLS, tool_choice="required",
+                                 reasoning_effort="xhigh", prompt_cache_key="caller-session")
+                body["messages"] = [first if m is FIRST else m for m in body["messages"]]
+                requests, _ = self.post(self.gateways["quota"], body)
+                ids = [request["session_id"] for request in requests]
+                self.assertEqual(ids, [["caller-session"]] * len(requests))
+                for request in requests:
+                    self.assertNotIn("prompt_cache_key", request["body"])
+
+    def test_quota_gateway_nonstream_answer_keeps_the_usage_of_the_account(self):
+        # The fake provider reports 1 input and 1 output token. The gateway records
+        # daily prompt and cached tokens from this usage.
+        with httpx.Client(timeout=60, trust_env=False) as client:
+            response = client.post(self.gateways["quota"] + "/v1/chat/completions",
+                                   json={**self.body("luna"), "stream": False},
+                                   headers={"Authorization": "Bearer " + self.key})
+        self.assertEqual(response.status_code, 200, response.text[-1000:])
+        usage = response.json()["usage"]
+        self.assertEqual((usage["prompt_tokens"], usage["completion_tokens"]), (1, 1))
 
     def test_proxy_logs_do_not_leak_synthetic_tokens_or_prompt(self):
         self.post(self.gateways["quota"], self.body())

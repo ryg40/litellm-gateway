@@ -352,6 +352,13 @@ async def proxy(path: str, request: Request):
     client = request.app.state.client
     # Codex requires streaming. Aggregate locally for non-streaming API clients.
     upstream_payload = {**payload, "stream": True, "litellm_session_id": cache_session_id(payload)}
+    if path == "chat/completions" and not payload.get("stream"):
+        # A chat stream carries usage only on request. Without it the aggregated answer
+        # has no usage, and the gateway records 0 prompt and 0 cached tokens. Other
+        # stream options of the client stay.
+        options = payload.get("stream_options")
+        upstream_payload["stream_options"] = {**(options if isinstance(options, dict) else {}),
+                                              "include_usage": True}
     body = json.dumps(upstream_payload).encode()
 
     async def send(selected):

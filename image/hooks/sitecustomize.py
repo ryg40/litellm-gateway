@@ -41,6 +41,10 @@ from chatgpt_session_id import install as install_chatgpt_session_id  # noqa: E4
 
 install_chatgpt_session_id()
 
+from chatgpt_instructions import install as install_chatgpt_instructions  # noqa: E402
+
+install_chatgpt_instructions()
+
 # Preserve upstream Astra metadata under the responses-prefixed lookup key.
 # Account proxies validate this key before the chatgpt provider sends a request.
 _astra = dict(litellm.model_cost["gpt-6-astra"])

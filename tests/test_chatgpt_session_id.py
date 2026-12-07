@@ -126,6 +126,42 @@ class StepTests(unittest.TestCase):
         hook.set_session_id(data, self.router)
         self.assertEqual(data["litellm_session_id"], "client-id")
 
+    def test_prompt_cache_key_is_the_id_after_a_client_id(self):
+        # A client with one cache key for each job of a stable prompt: each first user
+        # message gets the same id, so a new job can read the shared start.
+        for body in (CHAT, RESPONSES):
+            with self.subTest(endpoint="messages" in body):
+                keyed = {**body, "prompt_cache_key": "shared-key"}
+                self.assertEqual(self.session(keyed), "shared-key")
+                self.assertEqual(hook.cache_session_id({**keyed, "litellm_session_id": "client-id"}), "client-id")
+                self.assertEqual(hook.cache_session_id(
+                    {**keyed, "extra_body": {"litellm_session_id": "client-id"}}), "client-id")
+        self.assertEqual(self.session({**CHAT, "messages": [SYSTEM, SECOND], "prompt_cache_key": "shared-key"}),
+                         "shared-key")
+        for empty in ("", None, 7, {"k": "v"}):
+            with self.subTest(empty=empty):
+                self.assertEqual(hook.cache_session_id({**CHAT, "prompt_cache_key": empty}),
+                                 hook.cache_session_id(CHAT))
+
+    def test_prompt_cache_key_becomes_bounded_ascii(self):
+        # The id goes into the session_id header: a key that is not printable ASCII,
+        # has an outer space or is longer than 64 characters becomes its SHA-256 digest.
+        digest = lambda key: hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest()
+        for key in ("café", "中文", "key\r\nX-Other: 1", "tab\tkey", " padded", "x" * 65,
+                    "\ud800", "k" * 10000):
+            for body in (CHAT, RESPONSES):
+                with self.subTest(key=key[:20], endpoint="messages" in body):
+                    session = self.session({**body, "prompt_cache_key": key})
+                    self.assertEqual(session, digest(key))
+                    self.assertEqual(len(session), 64)
+                    session.encode("ascii")
+        for key in ("shared-key", "x" * 64, "a b", "shared-0123456789abcdef0123456789abcdef"):
+            with self.subTest(key=key):
+                self.assertEqual(self.session({**CHAT, "prompt_cache_key": key}), key)
+        # A client id still wins over a key that becomes a digest.
+        self.assertEqual(hook.cache_session_id({**CHAT, "prompt_cache_key": "café",
+                                                "litellm_session_id": "client-id"}), "client-id")
+
     def test_request_with_litellm_session_id_is_unchanged(self):
         data = {**CHAT, "litellm_session_id": "client-id", "session_id": "other"}
         before = copy.deepcopy(data)

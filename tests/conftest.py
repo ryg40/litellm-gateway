@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "image" / "routers"))
 # quota_router imports the session id derivation from image/hooks.
 HOOK_TESTS = {
     "test_chatgpt_auth_file.py",
+    "test_chatgpt_instructions.py",
     "test_chatgpt_session_id.py",
     "test_codex_cost.py",
     "test_codex_cache_continuity.py",

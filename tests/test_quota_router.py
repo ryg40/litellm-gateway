@@ -247,7 +247,7 @@ class ProxyTests(unittest.TestCase):
     """Requests through the app with the default order codex3, codex2, codex1."""
 
     def invoke(self, responses, payload=None, blocked=(), logins=("codex3", "codex2"),
-               capture=None, order=None, exhausted=()):
+               capture=None, order=None, exhausted=(), path='chat/completions'):
         calls = []
         def handler(request):
             calls.append(request.url.host)
@@ -280,7 +280,7 @@ class ProxyTests(unittest.TestCase):
                         q.usage = AsyncMock(return_value=quota_payload(
                             100 if name in exhausted else 0, reset=q.clock() + 3600))
                     try:
-                        result = client.post('/v1/chat/completions', headers={'Authorization': 'Bearer test-key'},
+                        result = client.post('/v1/' + path, headers={'Authorization': 'Bearer test-key'},
                                              json=payload or {'model': 'test', 'messages': []})
                         self.quotas = router.app.state.router.quotas
                     finally:
@@ -454,6 +454,26 @@ class ProxyTests(unittest.TestCase):
         body = json.loads(sent[0])
         self.assertTrue(body['litellm_session_id'].startswith('prefix-'))
         self.assertTrue(body['stream'])
+
+    def test_nonstream_chat_asks_the_account_for_usage(self):
+        sent = []
+        chat = {'model': 'test', 'messages': [{'role': 'user', 'content': 'hi'}]}
+        self.invoke([(200, b'{"choices": []}')], payload=chat, capture=sent)
+        self.assertEqual(json.loads(sent[0])['stream_options'], {'include_usage': True})
+        # Other stream options of a non-stream client stay; only include_usage is forced.
+        for options, expected in (({'include_usage': False, 'include_obfuscation': False},
+                                   {'include_usage': True, 'include_obfuscation': False}),
+                                  ('not an object', {'include_usage': True}),
+                                  (None, {'include_usage': True})):
+            sent.clear()
+            self.invoke([(200, b'{"choices": []}')], payload={**chat, 'stream_options': options}, capture=sent)
+            self.assertEqual(json.loads(sent[0])['stream_options'], expected)
+        # A streaming client keeps its own stream options; the Responses path has none.
+        for payload, path in (({**chat, 'stream': True}, 'chat/completions'),
+                              ({'model': 'test', 'input': 'hi'}, 'responses')):
+            sent.clear()
+            self.invoke([(200, b'{"choices": []}')], payload=payload, capture=sent, path=path)
+            self.assertNotIn('stream_options', json.loads(sent[0]))
 
     def test_429_keeps_session_id_and_request_parameters(self):
         sent = []

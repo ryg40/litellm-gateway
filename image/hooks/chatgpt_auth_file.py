@@ -60,8 +60,8 @@ _MAX_DEPTH = 32
 # Versions with native auth-file support whose chatgpt transport this hook was reviewed against.
 # 1.110.2 moved the authenticator choice into resolve_chatgpt_authenticator(); the hook replaces
 # both validate_environment() methods that call it, so the native choice does not run.
-# 1.111.1 keeps each function that this hook replaces or calls in the chatgpt provider.
-REVIEWED_NATIVE_VERSIONS = ("1.109.1", "1.110.2", "1.111.1")
+# 1.111.1 and 1.112.2 keep each function that this hook replaces or calls in the chatgpt provider.
+REVIEWED_NATIVE_VERSIONS = ("1.109.1", "1.110.2", "1.111.1", "1.112.2")
 
 _authenticators = {}
 _authenticators_lock = threading.Lock()

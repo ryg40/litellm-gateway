@@ -1,6 +1,7 @@
-"""scripts/create-env.py and the placeholder stop of scripts/verify.py. Standard library only."""
+"""The scripts that write .env, and the placeholder stop of scripts/verify.py. Standard library only."""
 import os
 from pathlib import Path
+import resource
 import shutil
 import stat
 import subprocess
@@ -102,6 +103,48 @@ class CreateEnvTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("no empty value for UI_PASSWORD", result.stderr)
         self.assertFalse((self.dir / ".env").exists())
+
+
+class EnableAnthropicTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="litellm-test-hooks-")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for name in ("scripts/enable-anthropic.py", "scripts/gateway_config.py", "config/gateway.example.yaml"):
+            (self.root / name).parent.mkdir(exist_ok=True)
+            shutil.copy(ROOT / name, self.root / name)
+        (self.root / "host").mkdir()
+        self.target = self.root / "host/env"
+        self.target.write_text("LITELLM_MASTER_KEY=keep\nANTHROPIC_API_KEY=old\n# comment\n")
+        self.target.chmod(0o644)
+        (self.root / ".env").symlink_to(self.target)
+
+    def run_script(self, **options):
+        # A host value of these variables leads out of the temporary directory.
+        env = {key: value for key, value in os.environ.items()
+               if key not in ("GATEWAY_CONFIG", "LOCAL_ONLY_ROUTES")}
+        # No terminal in the new session: getpass reads the standard input.
+        return subprocess.run([sys.executable, str(self.root / "scripts/enable-anthropic.py")],
+                              input="sk-ant-" + "test\n", capture_output=True, text=True, timeout=30,
+                              env=env, start_new_session=True, **options)
+
+    def test_env_keeps_its_other_lines_and_gets_a_private_mode(self):
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.root / ".env").is_symlink())
+        self.assertEqual(parse(self.target.read_text()),
+                         {"LITELLM_MASTER_KEY": "keep", "ANTHROPIC_API_KEY": "sk-ant-" + "test"})
+        self.assertIn("# comment\n", self.target.read_text())
+        self.assertEqual(stat.S_IMODE(self.target.stat().st_mode), 0o600)
+        self.assertEqual(list((self.root / "host").iterdir()), [self.target])
+
+    def test_a_failed_write_keeps_the_old_env(self):
+        before = self.target.read_text()
+        # The limit stands for a full disk: a write of more than 8 bytes to a file fails.
+        result = self.run_script(preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (8, 8)))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.target.read_text(), before)
+        self.assertEqual(list((self.root / "host").iterdir()), [self.target])
 
 
 class VerifyPlaceholderTests(unittest.TestCase):

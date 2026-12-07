@@ -1,3 +1,4 @@
+from importlib.metadata import version
 import os
 from pathlib import Path
 import subprocess
@@ -16,6 +17,14 @@ from responses_tool_finish import TESTED_VERSIONS, install
 
 def iterator():
     return Iterator(iter([]), True)
+
+
+def installed_version():
+    return tuple(int(part) for part in version("litellm").split(".")[:3])
+
+
+# From 1.112 upstream recovers completion-only arguments per output index.
+UPSTREAM_RECOVERS = installed_version() >= (1, 112, 0)
 
 
 def tool_event(index=0, kind="function_call"):
@@ -136,7 +145,7 @@ class ArgumentTests(unittest.TestCase):
                 self.assertEqual(accumulated, {0: {"id": "call_probe_3", "name": "probe",
                                                    "arguments": '{"query":"value"}'}})
 
-    def test_empty_completion_arguments_emit_only_without_head(self):
+    def test_empty_completion_sends_head_once_and_keeps_later_arguments(self):
         for head_sent in (False, True):
             for first in ("arguments", "item"):
                 with self.subTest(head_sent=head_sent, first=first):
@@ -151,8 +160,22 @@ class ArgumentTests(unittest.TestCase):
                     expected = [] if head_sent else [expected_call("")]
                     self.assertEqual(tool_calls(stream.chunk_parser(events[0])), expected)
                     self.assertEqual(tool_calls(stream.chunk_parser(events[1])), [])
-                    self.assertEqual(tool_calls(stream.chunk_parser(argument_event("done", "{}"))), [])
+                    # An empty completion does not discard later nonempty arguments.
+                    self.assertEqual(tool_calls(stream.chunk_parser(argument_event("done", "{}"))),
+                                     [expected_arguments("{}")])
+                    self.assertEqual(tool_calls(stream.chunk_parser(item_done("{}"))), [])
                     self.assertEqual(stream.chunk_parser(terminal()).choices[0].finish_reason, "tool_calls")
+
+    def test_empty_arguments_done_then_item_done_with_arguments(self):
+        # Added at output index 3, an empty arguments completion, then
+        # output_item.done with the arguments. The arguments arrive once.
+        stream = iterator()
+        stream.chunk_parser(added(3))
+        self.assertEqual(tool_calls(stream.chunk_parser(argument_event("done", "", 3))), [])
+        self.assertEqual(tool_calls(stream.chunk_parser(item_done('{"b":2}', 3))), [expected_arguments('{"b":2}')])
+        self.assertEqual(tool_calls(stream.chunk_parser(item_done('{"b":2}', 3))), [])
+        self.assertEqual(tool_calls(stream.chunk_parser(argument_event("done", '{"b":2}', 3))), [])
+        self.assertEqual(stream.chunk_parser(terminal()).choices[0].finish_reason, "tool_calls")
 
     def test_call_identity_fallbacks(self):
         for identity in ("item_id", "call_id"):
@@ -166,6 +189,116 @@ class ArgumentTests(unittest.TestCase):
                     event["call_id"] = "call_probe_3"
                 self.assertEqual(tool_calls(stream.chunk_parser(event)), [expected_arguments("{}")])
                 self.assertEqual(tool_calls(stream.chunk_parser(item_done("{}", 3))), [])
+
+    def test_indexless_completion_with_parallel_tools(self):
+        # Tools at output index 0 and 3. A completion of tool 3 with its
+        # identity but no output index must not send its arguments to tool 0.
+        for identity in ("item_id", "call_id", "item"):
+            with self.subTest(identity=identity):
+                stream = iterator()
+                stream.chunk_parser(added(0, "first"))
+                stream.chunk_parser(added(3, "second"))
+                if identity == "item":
+                    event = item_done('{"b":2}', 3, "second")
+                else:
+                    event = argument_event("done", '{"b":2}', 3)
+                    if identity == "call_id":
+                        del event["item_id"]
+                        event["call_id"] = "call_probe_3"
+                del event["output_index"]
+                self.assertEqual(tool_calls(stream.chunk_parser(event)), [expected_arguments('{"b":2}', 1)])
+                self.assertEqual(tool_calls(stream.chunk_parser(item_done('{"b":2}', 3, "second"))), [])
+                self.assertEqual(tool_calls(stream.chunk_parser(item_done('{"a":1}', 0, "first"))),
+                                 [expected_arguments('{"a":1}', 0)])
+                self.assertEqual(tool_calls(stream.chunk_parser(argument_event("done", '{"a":1}', 0))), [])
+                self.assertEqual(stream.chunk_parser(terminal()).choices[0].finish_reason, "tool_calls")
+
+    def test_unknown_indexless_completion_does_not_use_tool_0(self):
+        stream = iterator()
+        stream.chunk_parser(added(0, "first"))
+        event = argument_event("done", '{"b":2}', 9)
+        del event["output_index"]
+        event.update(call_id="call_probe_9", name="second")
+        calls = tool_calls(stream.chunk_parser(event))
+        self.assertEqual(calls, [expected_call('{"b":2}', index=1, output_index=9, name="second")])
+        self.assertEqual(tool_calls(stream.chunk_parser(item_done('{"a":1}', 0, "first"))),
+                         [expected_arguments('{"a":1}', 0)])
+        self.assertEqual(stream.chunk_parser(terminal()).choices[0].finish_reason, "tool_calls")
+
+    def test_indexless_custom_input_with_parallel_tools(self):
+        # A function tool at output index 0 and a custom tool at output index 3. A custom
+        # input completion without an output index must reach only its own tool, once.
+        # From 1.112 upstream recovers the input; before 1.112 no event sends it. An
+        # unknown item ID gets the input only from the indexed item completion.
+        for item_id, known in (("fc_3", True), ("fc_9", False)):
+            with self.subTest(item_id=item_id):
+                stream = iterator()
+                stream.chunk_parser(added(0, "first"))
+                custom = added(3, "second")
+                custom["item"].update(type="custom_tool_call", input="")
+                stream.chunk_parser(custom)
+                done = {"type": "response.custom_tool_call_input.done", "item_id": item_id,
+                        "input": "for-second"}
+                done_calls = tool_calls(stream.chunk_parser(done))
+                custom = {**custom, "type": "response.output_item.done",
+                          "item": {**custom["item"], "input": "for-second"}}
+                calls = done_calls + tool_calls(stream.chunk_parser(custom))
+                self.assertEqual(tool_calls(stream.chunk_parser(item_done('{"a":1}', 0, "first"))),
+                                 [expected_arguments('{"a":1}', 0)])
+                input_calls = [expected_arguments("for-second", 1)] if UPSTREAM_RECOVERS else []
+                self.assertEqual(done_calls, input_calls if known else [])
+                self.assertEqual(calls, input_calls)
+
+    def test_indexless_delta_with_parallel_tools(self):
+        # Tool 0 at output index 0 and tool 3 at output index 3. A delta of tool 3 without
+        # an output index must reach only tool 3. The fragment of an unknown item reaches
+        # no tool, and the indexed completions of both tools still recover their input.
+        # From 1.112 upstream recovers custom tool input; before 1.112 no event sends it.
+        custom_input = [expected_arguments("custom-first", 0)] if UPSTREAM_RECOVERS else []
+        for first_kind in ("function_call", "custom_tool_call"):
+            for kind in ("function_call", "custom_tool_call"):
+                for item_id, known in (("fc_3", True), ("fc_9", False)):
+                    with self.subTest(first=first_kind, kind=kind, item_id=item_id):
+                        stream = iterator()
+                        first, second = added(0, "first"), added(3, "second")
+                        for event, event_kind in ((first, first_kind), (second, kind)):
+                            if event_kind == "custom_tool_call":
+                                event["item"].update(type=event_kind, input="")
+                            stream.chunk_parser(event)
+                        function = kind == "function_call"
+                        fragment, full = ('{"b":', '{"b":2}') if function else ("frag-", "frag-full")
+                        delta = {"type": "response.function_call_arguments.delta" if function
+                                 else "response.custom_tool_call_input.delta",
+                                 "item_id": item_id, "delta": fragment}
+                        self.assertEqual(tool_calls(stream.chunk_parser(delta)),
+                                         [expected_arguments(fragment, 1)] if known else [])
+                        if first_kind == "function_call":
+                            first_done, first_input = item_done('{"a":1}', 0, "first"), [expected_arguments('{"a":1}', 0)]
+                        else:
+                            first_done = {**first, "type": "response.output_item.done",
+                                          "item": {**first["item"], "input": "custom-first"}}
+                            first_input = custom_input
+                        self.assertEqual(tool_calls(stream.chunk_parser(first_done)), first_input)
+                        second_done = {**second, "type": "response.output_item.done",
+                                       "item": {**second["item"], "arguments" if function else "input": full}}
+                        recovered = [] if known or not (function or UPSTREAM_RECOVERS) else [expected_arguments(full, 1)]
+                        self.assertEqual(tool_calls(stream.chunk_parser(second_done)), recovered)
+                        self.assertEqual(stream.chunk_parser(terminal()).choices[0].finish_reason, "tool_calls")
+
+    def test_dropped_delta_keeps_tier_and_stream_id(self):
+        # The empty chunk that replaces the fragment of an unknown item carries the served
+        # service tier and the stream id, as each other chunk of the stream.
+        for event in ("response.function_call_arguments.delta", "response.custom_tool_call_input.delta"):
+            with self.subTest(event=event):
+                stream = iterator()
+                created = stream.chunk_parser({"type": "response.created",
+                                               "response": {"service_tier": "priority"}})
+                stream.chunk_parser(added())
+                chunk = stream.chunk_parser({"type": event, "item_id": "fc_9", "delta": "part"})
+                self.assertEqual(tool_calls(chunk), [])
+                self.assertEqual([choice.delta.content for choice in chunk.choices], [""])
+                self.assertEqual(chunk.id, created.id)
+                self.assertEqual(chunk.model_dump().get("service_tier"), "priority")
 
     def test_completion_without_added_is_tool_evidence(self):
         for identity in ("output_index", "item_id", "call_id"):
@@ -218,12 +351,14 @@ class ArgumentTests(unittest.TestCase):
                     self.assertEqual(chunk.choices[0].finish_reason, finish)
 
     def test_non_success_item_is_not_recovered(self):
+        # From 1.112 upstream recovers the arguments of such an item once; the hook adds none.
+        upstream = [expected_arguments("{}")] if UPSTREAM_RECOVERS else []
         for status in ("incomplete", "failed", "cancelled"):
             stream = iterator()
             stream.chunk_parser(added())
             event = item_done("{}")
             event["item"]["status"] = status
-            self.assertEqual(tool_calls(stream.chunk_parser(event)), [])
+            self.assertEqual(tool_calls(stream.chunk_parser(event)), upstream)
 
     def test_custom_tool_is_unchanged(self):
         stream = iterator()
@@ -326,6 +461,10 @@ class FinishTests(unittest.TestCase):
         before = Iterator.chunk_parser
         install()
         self.assertIs(Iterator.chunk_parser, before)
+
+    def test_installed_version_is_tested(self):
+        # The expectations above follow the installed LiteLLM, not a reported version.
+        self.assertIn(version("litellm"), TESTED_VERSIONS)
 
     def test_version_check(self):
         def original(self, chunk):

@@ -352,8 +352,8 @@ class ModelInfoTemplateTest(unittest.TestCase):
 
     def test_gpt_6_2_routes_pass_the_check_on_the_installed_version(self):
         # The cost maps of 1.109.1, 1.110.2 and 1.111.1 have no gpt-6.2-sol or gpt-6.2-astra row,
-        # so only model_capability_ids gives the bare ids their capabilities. No mock of
-        # the version: a gate that skips the pinned version fails here.
+        # so only model_capability_ids gives the bare ids their capabilities. 1.112.2 has both
+        # rows. No mock of the version: a gate that skips the pinned version fails here.
         entries = [entry for entry in json.loads((ROOT / "config/gateway.codex.example.yaml").read_text())["model_list"]
                    if entry["litellm_params"]["model"] in ("openai/gpt-6.2-sol", "openai/gpt-6.2-astra")]
         names = {entry["model_name"] for entry in entries}

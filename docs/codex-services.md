@@ -196,7 +196,7 @@ The gateway takes the cost header of the account service when the answer has one
 This holds for the explicit routes `codexN/*` and for `codex-auto/*` with the native fallback. Rehearsals with a stub provider observed this.
 `codex-router` does not pass that header (`image/routers/quota_router.py`): through the router, each `codex-auto/*` request gets the configured price.
 Streams get the configured price too. A rehearsal with a stub provider observed these two results with 1.109.1 and 1.110.2.
-Not run with 1.111.1: a request through the router, and a stream on these routes.
+Not run with 1.111.1 or 1.112.2: a request through the router, and a stream on these routes. Not verified: the cost with a 1.112.2 account service.
 
 `codex-auto/*` uses the native fallback of LiteLLM. The three-account default is `codex3`, then `codex2`, then `codex1` (`max_fallbacks: 2`).
 With two accounts, the primary is `codex2` and the sole fallback is `codex1`.
@@ -224,11 +224,16 @@ Rehearsals with synthetic keys and a stub provider showed these results.
 ChatGPT Codex selects a prompt-cache server by the `session_id` header of a request. A conversation keeps its cache only when each of its requests has the same id.
 The hook `image/hooks/chatgpt_session_id.py` sets that id in each proxy that has a `chatgpt` deployment. It applies to `codex-auto/*`, to the explicit routes `codex1/*`, `codex2/*` and `codex3/*`, and to the prototype of [codex-accounts.md](codex-accounts.md). It needs no setting.
 
-- Without a session id from the client, the id is `prefix-<hash>`. The hash covers the model and the first user message, and:
+- Without a client id and without a usable `prompt_cache_key`, the id is `prefix-<hash>`. The hash covers the model and the first user message, and:
   - for a chat request, each system and developer message. A later system or developer message therefore changes the id.
   - for a Responses request, `instructions` and the `system` and `developer` input items before the first user item, in their order.
     A later system or developer turn does not change the id. A request without such leading items keeps the id of the earlier hook.
   A conversation that grows with user and assistant turns keeps its id. Another first user message gives another id.
+- A request with a non-empty string `prompt_cache_key` and no client id gets that key as its id. An empty key gives no id; then the hash above applies. The `chatgpt` provider does not send the key to ChatGPT.
+  A key of more than 64 characters, or with a character that is not printable ASCII or an outer space, becomes its SHA-256 hex digest. The `session_id` header then stays valid, as in the `prompt_cache_key` step of the `chatgpt` provider of LiteLLM 1.111.1 and 1.112.2.
+  Through the gateway the key reaches the router, also with the Chat-to-Responses conversion (checked with 1.111.1 and 1.112.2 in `tests/test_codex_cache_continuity.py`).
+  A client with a stable system prompt and tools can send one key for each job. Each new job then asks ChatGPT for the same cache server.
+  This is a preference, not a cache hit: ChatGPT can send a request with that id to another server, for example under load. Not verified: the cache-read share with a shared key.
 - A client id applies when the client sends it to the proxy that has the `chatgpt` deployment: an account service, or the gateway of the prototype. There the client sets its own id with `litellm_session_id` in the request body. The hook also honors `litellm_session_id` in the JSON key `extra_body` of the request body, `session_id`, `metadata.session_id` and the header `x-litellm-session-id`.
   The JSON key `extra_body` is not the parameter `extra_body=` of the OpenAI SDK: the SDK merges the keys of that parameter into the top level of the body (checked with openai 2.33.0). That proxy sends the client id to ChatGPT as it is.
 - Through the gateway, the routes `codexN/*` and `codex-auto/*` are `openai/` deployments. Such a deployment drops a top-level `litellm_session_id` of the client.
@@ -236,8 +241,11 @@ The hook `image/hooks/chatgpt_session_id.py` sets that id in each proxy that has
   Here `extra_body` is the JSON key of the request body. With the OpenAI SDK, that is `extra_body={"extra_body": {"litellm_session_id": ...}}`.
   LiteLLM 1.109.1, 1.110.2 and 1.111.1 can select that conversion for GPT chat requests with tools and `reasoning_effort=xhigh`.
   From LiteLLM 1.110.2 the conversion of the gateway sends the system prompt as a `system` input item and no `instructions` (1.109.1 sent `instructions`); the hash covers that item.
-  The account service sends that item to ChatGPT as a `developer` item. Other chat requests and Responses requests with `instructions` keep the prompt in `instructions`.
+  The account service sends that item to ChatGPT as a `developer` item. In the body to the account service, another chat request keeps its system prompt in `messages`, and a Responses request with `instructions` keeps them in `instructions`.
+  The `chatgpt` provider of the account service then puts a chat system prompt into `instructions`. For `gpt-6.2-sol` and `gpt-6.2-astra`, the hook of "Base instructions" below then moves that text again.
+  For the final ChatGPT body of `gpt-6.2-sol` and `gpt-6.2-astra`, see "Base instructions" below.
   Isolated stub probes showed this request shape with LiteLLM 1.110.2 and 1.111.1. The requests that both versions accept had the same shape and the same id.
+  A rehearsal of 1.112.2 showed the same shape for a chat request with tools and `reasoning_effort=xhigh`. Not verified in that rehearsal: the id that the account service derived.
   A conversation that started on 1.109.1 and uses the conversion gets a new id at the gateway step of the upgrade, so its first request after that step can miss the prompt cache.
   With the services first, as in [operations.md](operations.md), this happens once. With a 1.111.1 gateway in front of a 1.109.1 account service, the older hook gives a third id.
   The stub sees the `session_id` header, not the cache hits of the provider.
@@ -251,8 +259,10 @@ The hook `image/hooks/chatgpt_session_id.py` sets that id in each proxy that has
 - Limit: a Responses client that sends only the new turn with `previous_response_id` and no session id gets another id for each turn. Such a client must send its own id.
 - The hook acts on `/v1/chat/completions` and `/v1/responses`, and only when each deployment of the model group is a `chatgpt` deployment. A request for another provider does not change.
 - The session id is not in the request body that ChatGPT receives. It is the value of `litellm_session_id` inside the proxy, so the logs of that proxy show it as the session of the request.
-- Two conversations with the same model, the same system text and the same first user message share one id. This is intended: they share the same cached prefix.
-- `codex-router` derives the id with the same function and sends it to the account service as `litellm_session_id`.
+- Two conversations with the same hashed prefix (the first item of this list gives it for each endpoint), and with no client id and no usable `prompt_cache_key`, share one id. This is intended: they prefer the same cache server, which can hold their shared prefix.
+- `codex-router` derives the id with the same function and sends it to the account service as `litellm_session_id`, so the account service keeps it.
+  The router knows only `litellm_session_id` as a client id, at the top level or in the JSON key `extra_body`. It does not read `session_id`, `metadata.session_id` or the header `x-litellm-session-id`, and it does not send that header on.
+  Without `litellm_session_id`, the router uses a usable `prompt_cache_key` or its digest, then the prefix hash, also when the client sent one of the other id fields.
 
 A stable session id does not transfer the prompt cache between accounts. The first request on another account can be cold.
 With unchanged eligibility, the preference order keeps the selected account. It does not provide permanent account affinity.
@@ -260,6 +270,19 @@ Native routes prefer the primary again after its cooldown expires. The quota rou
 
 `tests/test_codex_cache_continuity.py` checks the actual upstream headers with real proxies and fake providers for both automatic designs.
 It covers repeated and growing conversations, explicit routes, fallbacks, tools and recovery. These tests do not measure a real cache percentage.
+
+### Base instructions
+
+The `chatgpt` provider of LiteLLM sends its base instructions (`CHATGPT_DEFAULT_INSTRUCTIONS`, about 1,600 tokens) and the instructions of a client in the field `instructions`.
+In observed traffic, later turns of GPT-6.2 models (sol, astra) did not read the tokens of this field from the prompt cache. The hook below puts them into the stable start of the input.
+Not verified: the cause of the observed misses, and the cache gain of the hook.
+The hook `image/hooks/chatgpt_instructions.py` acts only on `gpt-6.2-sol` and `gpt-6.2-astra` (`MODELS` in the hook). For these models the hook moves non-empty `instructions` text of the request that the provider built into a `developer` message, the first item of its input list, with the same text. Other models keep the field `instructions`. A request without instructions, with empty instructions or without an input list does not change.
+Two request bodies differ here. The body from the gateway or `codex-router` to an account service is the client body: a chat system prompt, or the `instructions` of a Responses client, is still in it.
+The account service builds the final ChatGPT body; the hook changes only that body. LiteLLM merges the JSON key `extra_body` of the request into that body after the provider transformation.
+When `extra_body` sets `instructions` (also an empty value), `input` or `model`, the hook undoes its change. The body then goes out as without the hook: the field `instructions` with the base text or the `extra_body` value, no `developer` item from the hook, and the `extra_body` values. Only a request without these three keys in `extra_body` gets the `developer` item.
+The undo removes only the item object that the hook put into this request, never a client `developer` item with the same text. It restores the `instructions` value and the key order of the request, so the body has the same bytes as without the hook (tested on 1.111.1 and 1.112.2). The record of the change stays on that item object in the process and goes away with the request.
+The hook needs the provider method `transform_extra_body`. On a LiteLLM version without it (1.103.0), the hook changes nothing, and the other hooks of the image still install.
+`CHATGPT_INSTRUCTIONS_HOOK=off` in the environment of an account service turns the hook off. Not verified: the cache gain with a real ChatGPT account, and whether a `developer` item has the same priority for the model as the field `instructions`.
 
 ### Reasoning effort and tool calls
 
@@ -384,6 +407,7 @@ What the router does:
 - It does not switch accounts for authentication errors, invalid requests, network failures or server errors.
 - If a usage check fails for an account with a login, the router tries that account. It does not spend the allowance of a later account on a guess.
 - It sends each request upstream as a stream. For a non-streaming client, it builds one response from the stream, tool-call chunks included.
+  For a non-streaming chat request it also asks for usage (`stream_options.include_usage: true`). Other `stream_options` of the client stay. Without it the built response had no usage, and the gateway recorded 0 prompt and 0 cached tokens for the request.
 - It never retries a stream that it has partly sent. Clients must handle a failure in the middle of a stream.
 - Each request must hold the full conversation. `previous_response_id` and `conversation` get HTTP 409: these continuations belong to one account. Use `codex1/`, `codex2/` or `codex3/` for them.
 - `CODEX_REQUEST_TIMEOUT_SECONDS` sets the upstream deadline. `compose.codex.yaml` sets 555 seconds.

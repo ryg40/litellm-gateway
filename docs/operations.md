@@ -134,7 +134,7 @@ The image pins the LiteLLM base image by index digest ([image.md](image.md)).
    ```
 
 2. Verify the signature of the release with the cosign command of the upstream release notes, when cosign is available.
-   The signature of the pinned 1.111.1 digest passed this check (cosign from its container image, with the identity of the release notes).
+   The signature of the pinned 1.112.2 digest passed this check (cosign from its container image, with the identity of the release notes).
 3. Set `BASE_IMAGE` (with the index digest) and `LITELLM_VERSION` in `Dockerfile` and in `docker-bake.hcl`.
 4. Read the upstream change of the files that the hooks patch. `scripts/fetch-upstream.sh` gets the release for a comparison ([remotes.md](remotes.md)).
 5. Add the version to `TESTED_VERSIONS` in `image/hooks/litellm_versions.py`. The list is the same for all hooks.
@@ -454,6 +454,45 @@ The other changes of 1.111.0 that upstream marks as breaking concern transcripti
 The example configurations use none of them except the image.
 
 The blocks of this page also ran with the 1.111.1 image: the end of "Roll the gateway back" gives the result. Not verified: these steps on a database with real rows.
+
+Two rehearsals of 1.111.1 to 1.112.2 and back on a new database, with synthetic keys and a stub provider, showed:
+
+- 1.112.2 applies 13 new migrations on a 1.111.1 database (252 to 265). They add columns with defaults, new tables, their indexes and foreign keys.
+  No migration drops or renames a table or a column. `LiteLLM_VerificationToken` and `LiteLLM_DeletedVerificationToken` get a column `key_id` that can be empty; the first gets a unique index on it.
+- 1.111.1 starts on the 1.112.2 schema. Its log names 12 newer migrations, and it applies none. The schema dumps before and after are equal.
+  Keys of each version work on the other version, and the spend of each key adds up. Each delivery row of a clean run was `applied`.
+- Each stop with a grace period of 60 seconds exited with code 0 within 5 seconds.
+- 12 requests directly before a SIGKILL: in the first rehearsal the next gateway, of the other version, had all 12 in the key spend.
+  In the second, the kill left no delivery row, and the spend of the 12 requests was lost, in both directions. This is the loss that "Roll the gateway back" describes.
+
+LiteLLM 1.112.0 changes these results for a client:
+
+- A virtual key that sends `fallbacks` in `extra_body` gets HTTP 401, "fallbacks is not allowed in request body", until an admin opts in (upstream PR 48373). 1.111.1 accepted the request.
+- The cost map has rows for `gpt-6.2-sol` and `gpt-6.2-astra` with the provider `openai` (upstream PR 52316). The example configurations still give their prices in `model_info` ([image.md](image.md)).
+- Upstream asks clients to remove `previous_response_id` from chat and Messages requests (upstream PR 53038). A chat request with it got HTTP 200 from 1.111.1 and 1.112.2, and both sent the field to the stub. Not verified: a chat request with it on a Codex route.
+- A filter of the spend logs by the `user_id` or the key of another user gets HTTP 403 (upstream PR 52449); a filter by `key_alias` needs the full alias (upstream PR 47795). Not verified in a run.
+- The UI has no old username and password login page (upstream PR 53205). Not verified in a run: a UI login.
+- An HTTP 403 of an OpenAI-compatible upstream raises `litellm.PermissionDeniedError`, not `litellm.APIError`, and LiteLLM does not retry it
+  (upstream PRs 52179 and 53177). The `openai/` deployments of `config/gateway.example.yaml` and `config/gateway.codex.example.yaml` take this path.
+  A caller of the LiteLLM SDK that catches only `litellm.APIError` must also catch `litellm.PermissionDeniedError`.
+  Not verified in a run: a 403 from an upstream through the gateway.
+
+The other changes of 1.112.0 that upstream marks as action required concern the FOCUS export, Bedrock, providers from a JSON file that used `OPENAI_API_KEY`, MCP, FIPS mode and Realtime WebRTC.
+The example configurations use none of them. 1.112.1 and 1.112.2 fix MCP OAuth, PgBouncer key authentication, a start without a writable temporary directory, and the Gemini `/v1beta/agents` endpoint.
+
+1.112.2 marks one more change as action required (upstream PR 56318). A custom Gemini Agents deployment (`/v1beta/agents`) needs `GEMINI_API_BASE` in the environment of the proxy.
+A request that sets the Gemini endpoint as `api_base` in `litellm_params_template` gets HTTP 400. The example configurations use no Gemini Agents, so `compose.yaml` does not change.
+A host with such a deployment sets the variable in its host override file ([host-configuration.md](host-configuration.md)) and removes `api_base` from the template:
+
+```yaml
+services:
+  gateway:
+    environment:
+      GEMINI_API_BASE: https://gemini.example.com
+```
+
+Not verified in a run: a Gemini Agents request.
+Not run with the 1.112.2 image: the blocks of this page. Not verified: these steps on a database with real rows.
 
 ### Roll the gateway back
 

@@ -1,10 +1,11 @@
 """A stable ChatGPT session id for prompt-cache affinity.
 
 LiteLLM versions: TESTED_VERSIONS of litellm_versions.py (1.101.0, 1.103.0,
-1.106.2, 1.106.4, 1.106.6, 1.108.2, 1.109.1, 1.110.2 and 1.111.1).
-tests/test_chatgpt_session_id.py with this hook passes on 1.103.0, 1.109.1, 1.110.2
-and 1.111.1. Not verified: this hook on the other versions; their tests ran with the
-hook of their release.
+1.106.2, 1.106.4, 1.106.6, 1.108.2, 1.109.1, 1.110.2, 1.111.1 and 1.112.2).
+tests/test_chatgpt_session_id.py with this hook passes on 1.103.0, 1.109.1, 1.110.2,
+1.111.1 and 1.112.2. Not verified: this hook on the other versions; their tests ran with the
+hook of their release. The prompt_cache_key step passes its tests on 1.111.1 and 1.112.2
+only.
 
 Codex routes a request to a prompt-cache server by its session_id header.
 Upstream sets the header from litellm_session_id, session_id or
@@ -19,6 +20,8 @@ provider stays as it is. The step sets litellm_session_id, which LiteLLM
 does not send in the provider request body:
 - to the session id of the client, when the client sent one in a key that
   upstream does not read on this endpoint (SESSION_KEYS);
+- else to the prompt_cache_key of the client, or its SHA-256 hex digest when the
+  key is longer than 64 characters or not printable ASCII;
 - else to the id that cache_session_id() derives from the conversation prefix.
 A request with litellm_session_id stays as it is. The step never fails a
 request: after an error in it the request goes on unchanged. The hook reads no
@@ -35,6 +38,26 @@ SESSION_KEYS = (("extra_body", "litellm_session_id"), (None, "session_id"),
                 ("metadata", "session_id"), ("litellm_metadata", "session_id"))
 
 
+MAX_KEY_LENGTH = 64
+
+
+def cache_key_session_id(key):
+    """The session id for a prompt_cache_key of the client, or None for no usable key.
+
+    The id goes into the session_id header, so it must be printable ASCII. A key of 1 to
+    MAX_KEY_LENGTH printable ASCII characters without a leading or trailing space stays as
+    it is. Each other string key becomes its SHA-256 hex digest (64 characters), as in
+    the prompt_cache_key step of the chatgpt provider of LiteLLM 1.111.1 and 1.112.2
+    (common_utils._prompt_cache_session_id), which also hashes a key that is not safe in
+    a header. That step keeps a long safe key; this one hashes it, to bound the header.
+    """
+    if not isinstance(key, str) or not key:
+        return None
+    if len(key) <= MAX_KEY_LENGTH and key == key.strip() and all(32 <= ord(ch) <= 126 for ch in key):
+        return key
+    return hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest()
+
+
 def cache_session_id(payload):
     """Stable ChatGPT session id for prompt-cache affinity.
 
@@ -42,7 +65,10 @@ def cache_session_id(payload):
     account proxies set that header from litellm_session_id and otherwise use a
     random id per request, which spreads one conversation over many servers and
     lowers the cache-read rate. Keep a client id (top level or in extra_body);
-    derive one from the stable conversation prefix when the client sends none.
+    then use the prompt_cache_key of the client, the OpenAI field for a shared
+    cache prefix, which the chatgpt provider does not send, as bounded printable
+    ASCII (cache_key_session_id); derive one from the
+    stable conversation prefix when the client sends neither.
     """
     explicit = payload.get("litellm_session_id")
     extra = payload.get("extra_body")
@@ -50,6 +76,9 @@ def cache_session_id(payload):
         explicit = extra.get("litellm_session_id")
     if explicit:
         return str(explicit)
+    key = cache_key_session_id(payload.get("prompt_cache_key"))
+    if key:
+        return key
     prefix = [payload.get("model")]
     messages = payload.get("messages")
     if isinstance(messages, list):
@@ -60,7 +89,9 @@ def cache_session_id(payload):
         items = payload.get("input")
         if isinstance(items, list):
             # From 1.110.2 the chat-to-Responses bridge sends a chat system prompt as an
-            # input item, not as instructions (1.109.1 sent instructions). Hash the
+            # input item when it converts a chat request (for example tools with
+            # reasoning_effort xhigh); plain chat to a chatgpt deployment still sends
+            # instructions, as 1.109.1 did for each request. Hash the
             # system and developer items before the first user item, in their order.
             # Without such items the prefix, and so the id, is the one of earlier
             # versions; a later system or developer turn does not change it.
