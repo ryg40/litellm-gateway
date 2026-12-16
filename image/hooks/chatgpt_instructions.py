@@ -8,7 +8,9 @@ The chatgpt provider of LiteLLM puts its base instructions (CHATGPT_DEFAULT_INST
 about 1,600 tokens) and the instructions of a Responses client into the top-level
 instructions field. In observed traffic, later turns of GPT-6.2 models (sol, astra) did not
 read these tokens from the prompt cache. The hook puts them into the stable start of the
-input. Not verified: the cause of the observed misses, and the cache gain of the hook.
+input. It does the same for gpt-6.3-astra as a precaution: the cache reads of that model
+are not measured. Not verified: the cause of the observed misses, and the cache gain of
+the hook.
 
 The hook acts only on the models in MODELS. A request
 for another model keeps the instructions field. For a model in MODELS the hook takes the
@@ -32,8 +34,9 @@ import os
 from litellm_versions import TESTED_VERSIONS, untested  # noqa: F401  (TESTED_VERSIONS for the tests)
 
 
-# Models whose later turns, in observed traffic, did not read the instructions from the cache.
-MODELS = frozenset({"gpt-6.2-sol", "gpt-6.2-astra"})
+# GPT-6.2: later turns, in observed traffic, did not read the instructions from the cache.
+# gpt-6.3-astra: a precaution, not measured.
+MODELS = frozenset({"gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"})
 
 
 def applies(model):

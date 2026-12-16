@@ -12,12 +12,13 @@ Git ignores both.
    Compose refuses to start while one of the first four is empty (`${VAR:?}` in `compose.yaml`).
    Compose cannot refuse a placeholder value, for example `REPLACE_WITH_...` of an old `.env.example`;
    `scripts/verify.py` stops when `.env` holds `REPLACE_WITH_`.
-2. `docker compose up -d --build`. Compose builds the gateway image `litellm-gateway:local` from `Dockerfile`
-   and starts two services, `gateway` and `database`, on the project network only.
+2. `docker compose up -d --build --wait`. Compose builds the gateway image `litellm-gateway:local` from `Dockerfile`
+   and starts two services, `gateway` and `database`, on the project network only. The command ends when both are healthy.
 3. `curl http://127.0.0.1:4321/health/liveliness`. The result is `"I'm alive!"`.
 
 The build needs no other tool than Docker with Compose and BuildKit. It works on Linux.
-Not verified: the build and the start on a Mac ([mac.md](mac.md)).
+Verified on a Mac with Colima: the build and the start, without the option `--wait` ([mac.md](mac.md#colima-the-alternative)).
+Not verified on a Mac: the option `--wait`, and the build and the start with Podman.
 
 With no host settings, the gateway loads `config/gateway.example.yaml`: one OpenRouter wildcard route
 and one local OpenAI-compatible route, `local/example-model`, that reads its address from `LOCAL_API_BASE`.

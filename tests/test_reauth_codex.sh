@@ -190,10 +190,11 @@ expect_status "no argument" 2 sh "$reauth"
 expect_status "unknown account" 2 sh "$reauth" 4
 expect_status "unknown option" 2 sh "$reauth" 1 --force
 expect_status "two accounts" 2 sh "$reauth" 1 2
-REAUTH_POLL_SECONDS=0 expect_status "poll time 0" 2 sh "$reauth" 1 --yes
+# env sets the variable for one command. In the sh of macOS, NAME=value before a shell function stays set after it.
+expect_status "poll time 0" 2 env REAUTH_POLL_SECONDS=0 sh "$reauth" 1 --yes
 expect "message names the variable" has "REAUTH_POLL_SECONDS must be a positive integer"
-REAUTH_POLL_SECONDS=1.5 expect_status "poll time that is not an integer" 2 sh "$reauth" 1 --yes
-REAUTH_HEALTH_TIMEOUT=soon expect_status "timeout that is not a number" 2 sh "$reauth" 1 --yes
+expect_status "poll time that is not an integer" 2 env REAUTH_POLL_SECONDS=1.5 sh "$reauth" 1 --yes
+expect_status "timeout that is not a number" 2 env REAUTH_HEALTH_TIMEOUT=soon sh "$reauth" 1 --yes
 expect "usage errors do not call docker" [ ! -s "$work/docker-calls" ]
 "$real_mv" "$tree/state/codex2" "$tree/state/codex2.away"
 expect_status "missing state directory" 2 sh "$reauth" 2 --yes
@@ -273,7 +274,9 @@ for kind in fail none empty mode owner; do
     expect "$kind: the service is started again" [ "$(last_call)" = "$up_line codex1" ]
     expect "$kind: message about the start" has "the service is started again"
 done
-expect "owner: the reason names the owner" has "another owner"
+if [ "$(id -u)" = 0 ]; then # the loop skips the kind owner for another user
+    expect "owner: the reason names the owner" has "another owner"
+fi
 
 # A failed stop changes no file and starts the service.
 new_tree
@@ -476,7 +479,7 @@ expect "check changes no file" [ "$before" = "$(state_snapshot)" ]
 # DOCKER names the docker command of the script.
 new_tree
 cp "$bin/docker" "$work/other-docker"
-PATH=${PATH#"$bin":} DOCKER=$work/other-docker expect_status "DOCKER is used" 0 sh "$reauth" 1 --check
+expect_status "DOCKER is used" 0 env PATH="${PATH#"$bin":}" DOCKER="$work/other-docker" sh "$reauth" 1 --check
 expect "DOCKER: the command was called" called "ps -a -q codex1"
 
 # No token value in any output or in the docker calls.

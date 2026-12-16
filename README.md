@@ -15,8 +15,9 @@ The tracked files hold no secret and no host value.
 [EXPLAINER.md](EXPLAINER.md) explains each step below and lists each file, container and port that the step touches.
 
 You need Docker with Compose v2 and Buildx, `git`, `sh`, `python3` (3.9 or later) and Node.js 24.
-On a Mac, Podman replaces Docker Desktop ([docs/mac.md](docs/mac.md)); the other hosts use Docker.
+On a Mac, Podman replaces Docker Desktop, and Colima is the alternative ([docs/mac.md](docs/mac.md)); the other hosts use Docker.
 `sh scripts/check-prereqs.sh` checks each tool and stops with exit code 1 when a hard requirement is missing.
+On a Mac, add `--runtime podman` for Podman, or `--runtime docker` for Colima.
 
 | Tool | Minimum | Command that needs it |
 | --- | --- | --- |
@@ -55,8 +56,12 @@ On a Mac with Apple silicon, [docs/mac.md](docs/mac.md) gives the runtime steps.
 4. Build the image and start the stack.
 
    ```sh
-   docker compose up -d --build
+   docker compose up -d --build --wait
    ```
+
+   The command ends when both services are healthy. The first build also downloads the base images.
+   After the build, a slow first start can take about 3 minutes: the health check has a start period of 90 seconds, then three more checks.
+   If the command stops with an error, read `docker compose logs gateway`.
 
 5. Check the gateway. The result is `"I'm alive!"`.
 
@@ -70,12 +75,16 @@ On a Mac with Apple silicon, [docs/mac.md](docs/mac.md) gives the runtime steps.
    python3 scripts/verify.py
    ```
 
-7. Run the tests and the scan.
+7. Run the tests and the scan. The scan needs the scanner image, so pull it once.
 
    ```sh
    scripts/build.sh test
+   docker pull zricethezav/gitleaks:v8.28.0@sha256:cdbb7c955abce02001a9f6c9f602fb195b7fadc1e812065883f695d1eeaba854
    scripts/scan.sh tree
    ```
+
+   `scripts/build.sh test` needs about 8.1 GiB of memory ([docs/mac.md](docs/mac.md#memory-of-the-vm)).
+   With less memory, add swap (a machine with 8 GiB passed with 4 GiB of swap), or run the tests on a larger machine.
 
 The default configuration is `config/gateway.example.yaml`.
 A public address, for example `https://gateway.example.com`, needs a reverse proxy ([docs/host-configuration.md](docs/host-configuration.md)).

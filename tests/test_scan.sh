@@ -103,6 +103,11 @@ expect_out "clean tree: summary line" "scan: 0 secret finding(s), 0 host-value f
 new_repo "$work/wt"
 printf 'x = "%s"\n' "$token" >"$work/wt/README"
 expect_status "unstaged change of a tracked file: finding" 1 in_repo "$work/wt" sh "$scan" tree
+# A failed tool leaves this file out of the copy that the scan reads.
+mkdir "$work/shim"
+printf '#!/bin/sh\nexit 9\n' >"$work/shim/xargs"
+chmod +x "$work/shim/xargs"
+expect_status "a failed xargs stops the scan" 2 in_repo "$work/wt" env PATH="$work/shim:$PATH" sh "$scan" tree
 printf 'x = "%s"\n' "$token" >"$work/wt/untracked.txt"
 g -C "$work/wt" checkout -q README
 expect_status "untracked file: not scanned" 0 in_repo "$work/wt" sh "$scan" tree
@@ -126,6 +131,10 @@ expect_status "host value, default level on branch main is warn" 0 in_repo "$wor
 g -C "$work/host" checkout -q -b portable
 expect_status "host value, default level on branch portable is fail" 1 in_repo "$work/host" sh "$scan" tree
 g -C "$work/host" commit -q -m host
+g -C "$work/host" tag portable HEAD~1
+printf 'api_base: http://%s:8081\n' "$host_ip" >"$work/host/config/c.yaml"
+g -C "$work/host" add config
+expect_status "host value, staged, branch portable and an older tag portable is fail" 1 in_repo "$work/host" sh "$scan" staged
 g -C "$work/host" checkout -q -b other
 g -C "$work/host" tag portable-v1
 expect_status "host value, default level with a tag portable-v* at HEAD is fail" 1 in_repo "$work/host" sh "$scan" tree
@@ -210,6 +219,15 @@ expect_out "history: the finding names the commit" "old.txt:1  rule github-pat  
 expect_no_out "history: the output does not contain the token" "$token"
 expect_status "history: a range without the commit is clean" 0 in_repo "$work/hist" sh "$scan" history HEAD~1..HEAD
 expect_status "all: finds the old commit" 1 in_repo "$work/hist" sh "$scan" all
+# A Git error inside gitleaks is not a clean scan: here the object of old.txt is gone.
+cp -R "$work/hist" "$work/broken"
+old_blob=$(g -C "$work/broken" rev-parse "$old_commit:old.txt")
+rm -f "$work/broken/.git/objects/$(printf '%.2s' "$old_blob")/${old_blob#??}"
+expect_status "history: a Git error stops the scan" 2 in_repo "$work/broken" sh "$scan" history
+# The index holds README, but no staged change reads it: only the policy check does.
+readme_blob=$(g -C "$work/broken" rev-parse HEAD:README)
+rm -f "$work/broken/.git/objects/$(printf '%.2s' "$readme_blob")/${readme_blob#??}"
+expect_status "staged: an unreadable blob of an unchanged file stops the scan" 2 in_repo "$work/broken" sh "$scan" staged
 
 echo "# content does not switch the scan off"
 new_repo "$work/allow"

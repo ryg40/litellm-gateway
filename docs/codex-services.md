@@ -52,7 +52,7 @@ If the account requires it, enable device-code authorization in the security set
    sh scripts/login-codex.sh 2
    ```
 
-   Start the login of the third account in the same way, with `3`.
+   Optional: with a third account, start its login in the same way, with `3`.
    The tokens go to `state/codex1/`, `state/codex2/` and `state/codex3/`. The directories must be writable for the user `1000:1000`.
    Not verified: the directory owner on a new clone and on a Mac.
 
@@ -64,17 +64,25 @@ If the account requires it, enable device-code authorization in the security set
 
    Without `--accounts`, the script counts the complete logins from `codex1` up. With two logins, `codex-auto/` targets `codex2` and falls back only to `codex1`. No route, primary URL or fallback uses `codex3`. `--accounts 2` or `--accounts 3` sets the number.
 
-5. Start the account services and recreate the gateway.
+5. Start the account services and recreate the gateway. Then wait for the gateway.
 
    ```sh
    docker compose -f compose.yaml -f compose.codex.yaml up -d --force-recreate
+   docker compose -f compose.yaml -f compose.codex.yaml up -d --wait gateway
    ```
 
-6. Test an entitled model on each account. Replace `MODEL_ID` with the upstream model ID.
+   The first command waits for `codex1` and `codex2`, because `codex-router` depends on them. The second command ends when the gateway is healthy.
+   With three logins, write `gateway codex3` at the end of the second command.
+   Do not add `--wait` to the first command. Without a login, `codex3` can stay unhealthy, and a wait for all services can then fail.
+
+6. Test an entitled model on each account. Replace `MODEL_ID` with a model name that has a route (section [Routes](#routes)), for example `luna`.
 
    ```sh
-   python3 scripts/verify.py --model codex1/MODEL_ID --model codex2/MODEL_ID --model codex3/MODEL_ID
+   python3 scripts/verify.py --model codex1/MODEL_ID --model codex2/MODEL_ID
    ```
+
+   Add `--model codex3/MODEL_ID` only with three logins. With two logins, the gateway has no `codex3/` route and `scripts/verify.py` stops.
+   With one login, test only `codex1/MODEL_ID`.
 
 To include the services in each `docker compose` command, add `compose.codex.yaml` to `COMPOSE_FILE` ([host-configuration.md](host-configuration.md)).
 
@@ -85,8 +93,8 @@ To include the services in each `docker compose` command, add `compose.codex.yam
 | Accounts | Routes | Services |
 | --- | --- | --- |
 | Three | `python3 scripts/enable-codex.py` (or `--accounts 3`): `codex1/`, `codex2/`, `codex3/` and `codex-auto/` with primary `codex3` and fallbacks `codex2`, then `codex1`. | Start all services (step 5). |
-| Two | `python3 scripts/enable-codex.py` (or `--accounts 2`): no `codex3/` route, and `codex-auto/` uses primary `codex2` with fallback `codex1` only. | Start all services, then `docker compose -f compose.yaml -f compose.codex.yaml stop codex3`. Without a login, `codex3` stays unhealthy and prints a device code again and again. |
-| One | The script needs at least two logins and stops. Copy the `codex1/` entries of `config/gateway.codex.example.yaml` into the host gateway file by hand. | `docker compose -f compose.yaml -f compose.codex.yaml up -d codex1`, then `docker compose up -d --force-recreate gateway`. Do not start `codex-router`: it waits for a healthy `codex2`. |
+| Two | `python3 scripts/enable-codex.py` (or `--accounts 2`): no `codex3/` route, and `codex-auto/` uses primary `codex2` with fallback `codex1` only. | Start all services, then `docker compose -f compose.yaml -f compose.codex.yaml stop codex3`. Without a login, `codex3` can stay unhealthy, and a wait for all services can then fail. It also prints a device code again and again. |
+| One | The script needs at least two logins and stops. Copy the `codex1/` entries of `config/gateway.codex.example.yaml` into the host gateway file by hand. | `docker compose -f compose.yaml -f compose.codex.yaml up -d --wait codex1`, then `docker compose up -d --force-recreate --wait gateway`. Do not start `codex-router`: it waits for a healthy `codex2`. |
 
 To add an account later, run its login, run `scripts/enable-codex.py` again, and recreate the services (step 5). The script replaces the `codex1/`, `codex2/`, `codex3/` and `codex-auto/` entries of the host gateway file and keeps the other entries.
 Each run rebuilds the automatic primary and fallbacks for the selected accounts. Selecting two accounts removes previous `codex3` routes and targets.
@@ -135,7 +143,7 @@ Limits:
 - `all` works on one account at a time, in the order 1, 2, 3, and stops at the first failure. It never stops two account services at the same time.
 - The router check is not a proof. The router logs a skip only when a request arrives. It never checks the last account of `CODEX_ACCOUNT_ORDER` (`codex1` by default), so it logs no skip for that account. No skip line means only that the log has no such line.
 - A skip line of the account after the login gives a `WARNING` line and exit status 1. The new file stays.
-- To prove a login, send a request to the account: `python3 scripts/verify.py --model codexN/MODEL_ID`.
+- To prove a login, send a request to the account: `python3 scripts/verify.py --model codexN/MODEL_ID`. `MODEL_ID` is a model name that has a route (section [Routes](#routes)), for example `luna`.
 
 `--check` prints one line for each account and exits with 0 only when each login is complete:
 
@@ -166,28 +174,29 @@ Not verified: whether the old login stays valid at ChatGPT after a new login, so
 | `codex-auto/<model>` | Account 3 first, then account 2, account 1 last. With two accounts: account 2, then account 1. |
 
 Each route exists for the short names `luna`, `sol`, `astra` and `terra`.
-Full upstream IDs are `gpt-6-luna`, `gpt-6-sol`, `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6.1-terra`, `gpt-6.2-sol` and `gpt-6.2-astra`.
-The short names `sol` and `astra` target `gpt-6.2-sol` and `gpt-6.2-astra`.
+Routes with a full upstream ID exist for `gpt-6-luna`, `gpt-6-sol`, `gpt-6.1-sol`, `gpt-6.1-terra` and `gpt-6.2-sol`.
+The short names `sol` and `astra` target `gpt-6.2-sol` and `gpt-6.3-astra`.
 The short names `luna` and `terra` target `gpt-6-luna` and `gpt-6.1-terra`.
 A short name follows the newest allowed version. A full ID is a pinned name and does not move.
+Astra has only the short name: no route has the full ID `gpt-6.3-astra`.
 `gpt-6-terra` stays unconfigured: the new Terra route uses `gpt-6.1-terra`.
 Terra uses separate route and capability entries, like Sol, to preserve native Codex streaming.
 The gateway declares a conservative 272,000-token input limit; the API's larger 1,050,000-token window is unverified through ChatGPT Codex.
 Its standard API-equivalent prices are $1 input, $5 output, $0.05 cached input and $1.25 cache writes per million tokens.
 The cache-write price assumes 30-minute retention. Gateway prices are base-tier estimates; they do not apply long-context surcharges.
 Source: [OpenAI Terra model documentation](https://developers.openai.com/api/docs/models/gpt-6.1-terra).
-GPT-6.2 Sol and Astra also use separate route and capability entries to preserve native Codex streaming.
+GPT-6.2 Sol and GPT-6.3 Astra also use separate route and capability entries to preserve native Codex streaming.
 Both declare conservative limits of 272,000 input tokens and 128,000 output tokens.
 Their API-equivalent base prices per million tokens are:
 
 | Model | Input | Output | Cached input | Cache write |
 | --- | --- | --- | --- | --- |
 | `gpt-6.2-sol` | $2 | $10 | $0.10 | $2.50 |
-| `gpt-6.2-astra` | $8 | $40 | $0.40 | $10 |
+| `gpt-6.3-astra` | $8 | $40 | $0.40 | $10 |
 
 The API long-context tier costs more above 272,000 input tokens. The gateway applies no surcharge.
-Sources of the input, cached-input and output prices: [OpenAI Sol model documentation](https://developers.openai.com/api/docs/models/gpt-6.2-sol) and [OpenAI Astra model documentation](https://developers.openai.com/api/docs/models/gpt-6.2-astra).
-These pages do not give a cache-write price. The cache-write prices come from the OpenRouter listing.
+Sources of the prices: [OpenAI Sol model documentation](https://developers.openai.com/api/docs/models/gpt-6.2-sol) and [OpenAI Astra model documentation](https://developers.openai.com/api/docs/models/gpt-6.3-astra).
+The cache-write prices assume 30-minute retention.
 Check model availability for each account before you add a route.
 
 The cost that the gateway records for a non-stream request to an account service depends on the version of that service.
@@ -242,8 +251,8 @@ The hook `image/hooks/chatgpt_session_id.py` sets that id in each proxy that has
   LiteLLM 1.109.1, 1.110.2 and 1.111.1 can select that conversion for GPT chat requests with tools and `reasoning_effort=xhigh`.
   From LiteLLM 1.110.2 the conversion of the gateway sends the system prompt as a `system` input item and no `instructions` (1.109.1 sent `instructions`); the hash covers that item.
   The account service sends that item to ChatGPT as a `developer` item. In the body to the account service, another chat request keeps its system prompt in `messages`, and a Responses request with `instructions` keeps them in `instructions`.
-  The `chatgpt` provider of the account service then puts a chat system prompt into `instructions`. For `gpt-6.2-sol` and `gpt-6.2-astra`, the hook of "Base instructions" below then moves that text again.
-  For the final ChatGPT body of `gpt-6.2-sol` and `gpt-6.2-astra`, see "Base instructions" below.
+  The `chatgpt` provider of the account service then puts a chat system prompt into `instructions`. For `gpt-6.2-sol`, `gpt-6.2-astra` and `gpt-6.3-astra`, the hook of "Base instructions" below then moves that text again.
+  For the final ChatGPT body of these three models, see "Base instructions" below.
   Isolated stub probes showed this request shape with LiteLLM 1.110.2 and 1.111.1. The requests that both versions accept had the same shape and the same id.
   A rehearsal of 1.112.2 showed the same shape for a chat request with tools and `reasoning_effort=xhigh`. Not verified in that rehearsal: the id that the account service derived.
   A conversation that started on 1.109.1 and uses the conversion gets a new id at the gateway step of the upgrade, so its first request after that step can miss the prompt cache.
@@ -275,8 +284,9 @@ It covers repeated and growing conversations, explicit routes, fallbacks, tools 
 
 The `chatgpt` provider of LiteLLM sends its base instructions (`CHATGPT_DEFAULT_INSTRUCTIONS`, about 1,600 tokens) and the instructions of a client in the field `instructions`.
 In observed traffic, later turns of GPT-6.2 models (sol, astra) did not read the tokens of this field from the prompt cache. The hook below puts them into the stable start of the input.
+The hook does the same for `gpt-6.3-astra` as a precaution. The cache gap is not measured for this model.
 Not verified: the cause of the observed misses, and the cache gain of the hook.
-The hook `image/hooks/chatgpt_instructions.py` acts only on `gpt-6.2-sol` and `gpt-6.2-astra` (`MODELS` in the hook). For these models the hook moves non-empty `instructions` text of the request that the provider built into a `developer` message, the first item of its input list, with the same text. Other models keep the field `instructions`. A request without instructions, with empty instructions or without an input list does not change.
+The hook `image/hooks/chatgpt_instructions.py` acts only on `gpt-6.2-sol`, `gpt-6.2-astra` and `gpt-6.3-astra` (`MODELS` in the hook). For these models the hook moves non-empty `instructions` text of the request that the provider built into a `developer` message, the first item of its input list, with the same text. Other models keep the field `instructions`. A request without instructions, with empty instructions or without an input list does not change.
 Two request bodies differ here. The body from the gateway or `codex-router` to an account service is the client body: a chat system prompt, or the `instructions` of a Responses client, is still in it.
 The account service builds the final ChatGPT body; the hook changes only that body. LiteLLM merges the JSON key `extra_body` of the request into that body after the provider transformation.
 When `extra_body` sets `instructions` (also an empty value), `input` or `model`, the hook undoes its change. The body then goes out as without the hook: the field `instructions` with the base text or the `extra_body` value, no `developer` item from the hook, and the `extra_body` values. Only a request without these three keys in `extra_body` gets the `developer` item.
@@ -288,14 +298,14 @@ The hook needs the provider method `transform_extra_body`. On a LiteLLM version 
 
 Luna and Sol requests keep `reasoning_effort=xhigh` and tool-choice support through the gateway and the account proxies.
 The hook `image/hooks/sitecustomize.py` registers the lookup keys `gpt-6-luna`, `responses/gpt-6-luna`, `gpt-6-sol` and `responses/gpt-6-sol` until upstream has them.
-`config/codex.yaml` also declares the capabilities of the three models.
+`config/codex.yaml` also declares the capabilities of each model that it routes.
 `gpt-6.1-sol` is not in the hook: `config/codex.yaml` and the gateway file have entries with `model_info` as in `config/model-info.example.yaml`. A later model needs no image change in the same way ([image.md](image.md), section "A new model").
 
 Do not use `drop_params` or lower the reasoning effort to get past a validation error.
 After an image update, test xhigh chat and streaming tool calls before you remove the hook.
 
-Codex requires upstream streaming. `supports_native_streaming` in `config/codex.yaml` turns it on for the four model IDs.
-`gpt-6.1-sol-capabilities` in `config/codex.yaml` is not a route: it registers the lookup key `responses/gpt-6.1-sol`.
+Codex requires upstream streaming. `supports_native_streaming` in `config/codex.yaml` turns it on for each route.
+An entry of `config/codex.yaml` with a name that ends in `-capabilities` is not a route: it registers the lookup key in its `model_info.id`, for example `responses/gpt-6.1-sol`.
 
 Not verified: non-streaming requests through `codex1/*` and `codex2/*`. `codex-router` builds the response itself (see below).
 
@@ -398,7 +408,7 @@ What the router does:
 
 - Before a request, it asks the usage endpoint of each account in the order, except the last. It caches an available result for 60 seconds.
 - An account without a complete token file (`access_token` and `account_id`) has no login. The router skips it. It logs `skipped source=no-login` on a request, at most once a minute. It is not a block.
-- A service without a login waits for a device code at start and stays unhealthy. `codex-router` waits for `codex1` and `codex2` to be healthy and only for `codex3` to be started. Stop `codex3` with `docker compose stop codex3` until its login when the repeated device codes are unwanted.
+- A service without a login waits for a device code at start. The health check tests if the service answers, not the login. Without a login, `codex3` can stay unhealthy, and a wait for all services can then fail. `codex-router` waits for `codex1` and `codex2` to be healthy and only for `codex3` to be started. Stop `codex3` with `docker compose stop codex3` until its login when the repeated device codes are unwanted.
 - It uses the first account that has a login and is not blocked. An account is blocked while its primary or secondary window is exhausted.
 - It reads the reset time of each window. It does not assume a fixed length for the primary window.
 - While an account is blocked, the router asks its usage endpoint again every 60 seconds and clears the block when the account is allowed and no window is at 100 percent.

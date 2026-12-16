@@ -5,12 +5,14 @@ The steps are the same as on Linux. The differences are the container runtime, t
 
 The shell on a Mac is zsh, and the shell profile is `~/.zshrc`. Each line that this page adds to the profile goes into `~/.zshrc`, not into `~/.bashrc`. The scripts of the repo run with `sh` and need no change.
 
-On a Mac, Podman replaces Docker Desktop. Colima is an alternative; test it before you use it (section "Colima, the alternative").
+On a Mac, Podman replaces Docker Desktop. Colima is an alternative that ran with this repo (section "Colima, the alternative").
 Linux hosts and CI runners use Docker ([ci.md](ci.md)). Each Homebrew formula on this page has an `arm64` bottle.
 
-Not verified: these steps on a Mac. Each step has a verification note.
-The steps come from a run on Linux amd64, except where a step says otherwise.
-The statements about Podman, Colima and Buildx come from their documentation and source code (section "Sources").
+Verified on a Mac: the steps of the section "Colima, the alternative", with `portable-v0.13.0`
+(macOS 27.3 on Apple silicon, Colima VM with 4 CPUs and 4 GiB of memory). That section names its own limits.
+Not verified on a Mac: the steps with Podman, a registry proxy and TLS inspection.
+Those steps come from a run on Linux amd64, except where a step says otherwise.
+The statements about Podman come from its documentation and source code (section "Sources").
 
 ## What the repo needs
 
@@ -18,17 +20,18 @@ The statements about Podman, Colima and Buildx come from their documentation and
 | --- | --- |
 | A container runtime with a Linux `arm64` VM: Podman | All commands use the Docker CLI against the Podman socket. |
 | The Docker CLI with the Compose plugin (`docker compose`), Compose 2.35.0 or later | `compose.yaml` starts the stack. `scripts/login-codex-account.sh` uses `docker compose config --no-env-resolution`. |
-| Node.js, major version 24 | A hard requirement of the build pipelines ([ci.md](ci.md)). `scripts/check-prereqs.sh` refuses another major version. No script of this repo runs Node. |
+| Node.js, major version 24 | A hard requirement of the build pipelines ([ci.md](ci.md)). `scripts/check-prereqs.sh` refuses another major version. No script of this repo runs Node. Node 24 from `nvm` is sufficient too; then you do not need the formula `node@24`. |
 | File sharing for the repository and `$TMPDIR` | Compose mounts files from the checkout. `scripts/scan.sh` mounts temporary files. |
 | `git` 2.24 or later, `sh`, `python3` 3.9 or later | Scripts and tests. macOS has `python3` with the Command Line Tools. |
 
-Not needed on a Mac: Buildx. `scripts/build.sh` uses `docker buildx bake`, which Podman does not have. `podman build` builds the same `Dockerfile` (section "Steps", step 5).
+Not needed with Podman: Buildx. `scripts/build.sh` uses `docker buildx bake`, which Podman does not have. `podman build` builds the same `Dockerfile` (section "Steps", step 5).
+With Colima, Buildx is necessary.
 
 The minimum versions come from the upstream release where each option first appears. Not verified: a run with these versions.
 `sh scripts/check-prereqs.sh --runtime podman` checks each tool and stops with exit code 1 when a hard requirement is missing.
 
 The base images have an `arm64` variant: the LiteLLM image and the Postgres image are pinned by index digest with `linux/amd64` and `linux/arm64`.
-Not verified: the `arm64` gateway image at run time.
+Verified with Colima: the `arm64` gateway image starts, and the gateway answers requests.
 
 ## Container runtime: Podman
 
@@ -149,24 +152,23 @@ Not verified on a Mac.
    podman image ls litellm-gateway
    ```
 
-   The image has no revision label. `scripts/build.sh` sets the labels; it needs Docker.
+   The revision label of this image is `unknown`. `scripts/build.sh` sets the labels; it needs Docker.
 
 6. Start the stack. Not verified on a Mac. Compose starts `gateway` and `database` from the image of step 5.
 
    ```sh
-   docker compose up -d
+   docker compose up -d --wait
    docker compose ps
    ```
 
-   Do not add `--build`. `docker compose ps` shows the two services; after the start period each one shows `(healthy)`.
+   Do not add `--build`. With `--wait`, the command ends when both services are healthy.
+   A slow first start can take about 3 minutes. `docker compose ps` shows the two services, each with `(healthy)`.
 
 7. Check the gateway. Not verified on a Mac. The result is `"I'm alive!"`.
 
    ```sh
    curl http://127.0.0.1:4321/health/liveliness
    ```
-
-   The first start takes up to 90 seconds.
 
 8. Check the authentication and the model list. Not verified on a Mac. The script reads the master key from `.env`.
 
@@ -176,7 +178,7 @@ Not verified on a Mac.
 
 9. Run the tests. Not verified on a Mac. Install `pytest` once into a separate directory, then run the tests inside
    the pinned LiteLLM image. [tests/README.md](../tests/README.md) has the commands with the image digest; replace `docker run` with `podman run`.
-   The run ends without an error when each test passes.
+   The run ends without an error when each test passes. It needs about 8.1 GiB of memory (section [Memory of the VM](#memory-of-the-vm)).
 
    ```sh
    mkdir -p "$HOME/.cache/litellm-pytest"
@@ -208,11 +210,30 @@ Warning: `docker compose down -v` also deletes the database volume.
 
 Colima runs the Docker Engine in a Linux VM, and the Homebrew Docker CLI, Compose and Buildx talk to it.
 With Colima, `scripts/build.sh` and `docker compose up -d --build` work as on Linux, because the engine has BuildKit.
-Colima is optional. Test it before you use it; Podman is the runtime of this page.
+Colima is optional.
 
-Not verified on a Mac: all steps of this section.
+Each step of this section has a verification note. The run used `portable-v0.13.0` and Colima with Docker Engine 29.5,
+Compose 5.8 and Buildx 0.39.
 
-1. Install Colima and Buildx. The Docker CLI and the Compose plugin are the ones of section "Install Podman and the tools".
+### Memory of the VM
+
+| Work | Memory | Is a VM with 4 GiB sufficient? |
+| --- | --- | --- |
+| `gateway` and `database` without load | 1.2 GiB and 0.1 GiB | Yes |
+| `docker compose up -d --build`, `scripts/build.sh`, `scripts/build.sh release` | Less than 1 GiB more | Yes |
+| `sh tests/test_image.sh` beside the running stack | About 1 GiB more | Yes, when no other large container runs |
+| The tests without `tests/test_codex_cache_continuity.py` | 2.1 GiB | Yes, when the gateway is stopped |
+| `scripts/build.sh test` (all tests) | 8.1 GiB, measured on Linux `amd64` | No. A VM with 8 GiB needs swap: a run on Linux `arm64` passed with 4 GiB of swap and used 3.0 GiB of it. |
+
+On a Mac with 16 GiB of memory, run `scripts/build.sh test` on a Linux host or a CI runner.
+Not verified: `scripts/build.sh test` in a larger Colima VM.
+
+### Install and start
+
+1. Install the tools. Do steps 1 to 3 of section [Install Podman and the tools](#install-podman-and-the-tools) first.
+   They give the Docker CLI, the Compose plugin and Node 24. Colima does not need the formula `podman`; leave it out of the command of step 1.
+   Then install Colima and Buildx.
+   Not verified: the `brew` commands; the tools were there before the run.
 
    ```sh
    brew install colima docker-buildx
@@ -220,35 +241,137 @@ Not verified on a Mac: all steps of this section.
 
    Add `/opt/homebrew/lib/docker/cli-plugins` to `cliPluginsExtraDirs` when it is not there yet.
 2. Start the VM. The values of `--arch`, `--vm-type` and `--mount-type` cannot change after the first start.
+   Verified: the stack in a VM with these values. The VM ran before the test.
 
    ```sh
-   colima start --cpus 4 --memory 8 --arch aarch64 --vm-type vz --mount-type virtiofs
+   colima start --cpus 4 --memory 4 --arch aarch64 --vm-type vz --mount-type virtiofs
    ```
 
-   The defaults are 2 CPUs and 2 GiB of memory; the test build and the `release` build need more.
+   The defaults are 2 CPUs and 2 GiB of memory. 2 GiB is too small for the stack and a build.
    `vz` needs macOS 13 or later; `virtiofs` needs `vz`.
-   Colima makes its Docker context active. `docker context ls` marks `colima` with `*`.
-   Unset `DOCKER_HOST` first: the variable has priority over the context.
-3. Check the tools. `sh scripts/check-prereqs.sh --runtime docker` prints `check-prereqs: ok (docker)`.
-4. Keep the checkout and the temporary files in a shared path. Colima mounts only `$HOME` by default, writable.
-   The macOS `$TMPDIR` is under `/var/folders`, which the VM does not see. Set `TMPDIR` to a directory under `$HOME`
-   in the zsh session that runs `scripts/scan.sh` and the tests, or in `~/.zshrc`.
+3. Select the Docker context in the terminal that runs the commands of this page. Verified.
+
+   ```sh
+   unset DOCKER_HOST
+   export DOCKER_CONTEXT=colima
+   ```
+
+   Colima makes its context active, and `docker context ls` marks it with `*`. The variable also keeps the context
+   when the Mac has more than one Colima profile. `DOCKER_HOST` has priority, so unset it first.
+4. Set `TMPDIR` to a directory under `$HOME` in the same terminal. Verified.
 
    ```sh
    mkdir -p "$HOME/.cache/litellm-tmp"
    export TMPDIR="$HOME/.cache/litellm-tmp"
    ```
 
+   Colima mounts only `$HOME` by default, writable. The macOS `$TMPDIR` is under `/var/folders`, which the VM does not see.
+   Without this step, `scripts/scan.sh` stops with `bind source path does not exist` and `scan: error: gitleaks failed`.
    For a checkout outside `$HOME`, give each mount with `--mount`. A `--mount` option replaces the default mount of `$HOME`.
-5. Build and start as on Linux: `docker compose up -d --build`, `scripts/build.sh test`.
-6. For the `release` target, create a builder of the `docker-container` driver. The Buildx driver `docker` cannot export two platforms.
+5. Get the source and create the remote `upstream` (section "Steps", steps 1 and 2). Keep the checkout under `$HOME`. Verified.
+6. Check the tools. The last line is `check-prereqs: ok (docker)`. Verified.
 
    ```sh
-   docker buildx create --name gateway-builder --driver docker-container
+   sh scripts/check-prereqs.sh --runtime docker
    ```
 
-   `scripts/build.sh --builder gateway-builder release` then uses it ([image.md](image.md)).
-   With TLS inspection, create the builder as the section "The `release` builder" says.
+7. Create `.env`. The file gets mode 0600. Verified.
+
+   ```sh
+   python3 scripts/create-env.py
+   ```
+
+8. Build the image and start the stack. Verified.
+
+   ```sh
+   docker compose up -d --build --wait
+   docker compose ps
+   ```
+
+   With `--wait`, the command ends when both services are healthy. Not verified with Colima: the option `--wait`; the run started the stack without it.
+   `docker compose ps` shows the two services, each with `(healthy)`.
+   The gateway listens on `127.0.0.1:4321` only. Build and start took 31 seconds in the run, and the gateway was healthy within 20 seconds after that.
+9. Check the gateway, the authentication and the model list. Verified.
+
+   ```sh
+   curl http://127.0.0.1:4321/health/liveliness
+   python3 scripts/verify.py
+   ```
+
+   The results are `"I'm alive!"` and a line that starts with `Authentication passed`. No provider key is necessary for these two checks.
+
+`docker compose down` stops the stack and keeps the data. After the next `docker compose up -d`, a virtual key of the
+first run was still valid. Verified.
+
+### Build an image with labels
+
+`scripts/build.sh` builds the image with the revision and version labels. `tests/test_image.sh` checks it. Verified with 12 checks.
+
+```sh
+scripts/build.sh
+sh tests/test_image.sh litellm-gateway:<tag>
+```
+
+`docker images litellm-gateway` shows the tag, for example `1.112.2-p0.13.0`.
+The revision label of an image of `docker compose up -d --build` is `unknown`, so the label check fails for it.
+
+For the `release` target, the default builder is sufficient with Docker Engine 29, because the engine uses the containerd image store.
+Verified: an OCI archive with `linux/amd64` and `linux/arm64`, without a push.
+
+```sh
+scripts/build.sh --oci "$TMPDIR/gw.tar" release
+```
+
+An engine without the containerd image store needs a builder of the `docker-container` driver. Verified too.
+
+```sh
+docker buildx create --name gateway-builder --driver docker-container
+scripts/build.sh --builder gateway-builder --oci "$TMPDIR/gw.tar" release
+```
+
+[image.md](image.md) describes the target. With TLS inspection, create the builder as the section "The `release` builder" says.
+
+### Tests and scan
+
+1. Run the tests that need no container: each `tests/test_*.sh` except `tests/test_image.sh`, `tests/test_scan.sh` and `tests/test_promotion_scan.sh`. Verified.
+2. Run the tests in the pinned LiteLLM image. [tests/README.md](../tests/README.md) has the command; use `$HOME/.cache/litellm-pytest` in place of `/tmp/litellm-pytest`,
+   because the VM does not see `/tmp` of the Mac. In a VM with 4 GiB, stop the gateway first and leave out the largest file.
+   Verified on `linux/arm64`: 313 passed, 18 skipped.
+
+   ```sh
+   docker compose stop gateway
+   # Add this to the pytest command of tests/README.md:
+   #   --ignore=tests/test_codex_cache_continuity.py
+   docker compose up -d
+   ```
+
+3. Scan the checkout. Exit code 0 means no finding. Verified.
+
+   ```sh
+   docker pull zricethezav/gitleaks:v8.28.0@sha256:cdbb7c955abce02001a9f6c9f602fb195b7fadc1e812065883f695d1eeaba854
+   scripts/scan.sh tree
+   ```
+
+With Colima, a scan of the modes `history` and `staged` can stop with exit code 2 and the message `gitleaks reported a Git error`
+when it starts less than 2 seconds after a commit or a merge. The shared folder can show the scanner container an old state of the
+Git directory for about 1 second. Run the scan again. A Git hook can be such a scan; it then refuses the commit or the push.
+Not verified: each old state gives such an error. The `gitleaks` program of macOS (below) does not have this limit.
+For this reason `sh tests/test_scan.sh`, `sh tests/test_promotion_scan.sh` and `tests/test_promotion_fixture.py` fail with the scanner container on Colima.
+
+Warning: `portable-v0.13.0` and earlier releases do not stop. They print `ERR [git]`, report 0 findings and end with exit code 0, also when a secret is there.
+
+For the Git hooks, use the `gitleaks` program of macOS in place of the container. It reads the files directly.
+Verified: the two suites pass with it (164 and 17 checks).
+
+1. Download `gitleaks_8.28.0_darwin_arm64.tar.gz` and `gitleaks_8.28.0_checksums.txt` from the release `v8.28.0` of `github.com/gitleaks/gitleaks`, and compare the checksum.
+
+   ```sh
+   grep darwin_arm64 gitleaks_8.28.0_checksums.txt | shasum -a 256 -c -
+   ```
+
+2. Put a program `gitleaks` on `PATH` that prints `v8.28.0` for `gitleaks version`. The release program prints the version without the `v`,
+   and `scripts/scan.sh` refuses that. `scripts/install-ci-tools.sh` shows a wrapper for it.
+3. Set `SCAN_ENGINE=binary` in the environment of the scan and of Git.
 
 ### Podman and Colima compared
 
@@ -259,7 +382,7 @@ Not verified on a Mac: all steps of this section.
 | `docker buildx bake` | No. Podman and Buildah have no `bake` command (`containers/buildah#4796`, open). | Yes, with the Homebrew plugin `docker-buildx`. |
 | `RUN --network=none`, `RUN --mount=type=secret` | `podman build` documents `--network none` and `--secret`. Not verified with this `Dockerfile`. | Yes (BuildKit). |
 | `docker compose` v2 | Yes, through `DOCKER_HOST`. Not verified with this repo. | Yes. |
-| Two platforms for `release` | No. Use a Linux host or a CI runner with Docker. | Yes, with a Buildx builder of the `docker-container` driver. |
+| Two platforms for `release` | No. Use a Linux host or a CI runner with Docker. | Yes. Docker Engine 29 needs no extra builder. |
 | Shared paths | `/Users`, `/private`, `/var/folders` by default. | `$HOME` by default. |
 
 Do not run both VMs against one shell: `DOCKER_HOST` selects Podman, the Docker context selects Colima.
@@ -492,6 +615,6 @@ The file must be readable for the user `1000:1000`.
 | A `--mount` option replaces the default `$HOME` mount | `environment/vm/lima/yaml.go` in `github.com/abiosoft/colima` |
 | Colima copies `~/.docker/certs.d` to `/etc/docker/certs.d` and `/etc/ssl/certs` | `environment/vm/lima/certs.go` in `github.com/abiosoft/colima` |
 | `cliPluginsExtraDirs` for the plugins | Caveats of the Homebrew formulae `docker-compose` and `docker-buildx` (`formulae.brew.sh`) |
-| The Buildx driver `docker` cannot build two platforms; `docker-container` can | `docs.docker.com/build/builders/drivers/` |
+| The Buildx driver `docker` builds two platforms only with the containerd image store; `docker-container` builds them always | `docs.docker.com/build/builders/drivers/`, and the run of section "Colima, the alternative" |
 | `ca` in `buildkitd.toml`, `--buildkitd-config`, the copy into the builder | `docs.docker.com/build/buildkit/configure/` |
 | `DOCKER_HOST` has priority over the Docker context | `docs.docker.com/engine/manage-resources/contexts/` |

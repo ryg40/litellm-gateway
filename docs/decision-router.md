@@ -82,7 +82,7 @@ Embedding requests use `/v1/embeddings`, not chat, so `embed` is not a route her
    "litellm_settings": {"callbacks": ["decision_router.proxy_handler_instance"], ...}
    ```
 
-3. `mkdir -p state/decision-router && chown 1000:1000 state/decision-router`, then `docker compose up -d gateway`.
+3. `mkdir -p state/decision-router && chown 1000:1000 state/decision-router`, then `docker compose up -d --wait gateway`. The command ends when the gateway is healthy.
 4. Check: `curl` with `"model": "auto"`, then read the last line of `state/decision-router/decision-router.jsonl`.
 
 To disable: remove the callback line and recreate the gateway. Requests for `auto` then go to the default model.

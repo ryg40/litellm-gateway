@@ -19,8 +19,8 @@
 # A secret finding always fails. A host-value finding (scripts/host-values.deny,
 # the untracked .local/host-values.deny when it exists, scripts/host-values.regex)
 # fails at level "fail" and only prints at level "warn". The default level is
-# "fail" for the branch portable, for a tag portable-v* and for the mode image;
-# "warn" otherwise.
+# "fail" for a branch or a tag at HEAD with the name portable or portable-v*,
+# and for the mode image; "warn" otherwise.
 # A policy finding always fails (modes tree, staged, history, all): a tracked
 # file named .gitleaksignore or .gitleaksbaseline, a tracked file in .local/,
 # or a tracked archive, database dump or Git bundle, known by the extension or
@@ -143,10 +143,16 @@ bind_mount() {
 # <mounts>: none, repo (the repository) or image=<reference>. Paths are mounted
 # read-only at the same path, so the arguments are the same for the container
 # and for the binary. The report goes to stdout.
+# gitleaks logs each unknown warning of Git as an error, and gl then stops the
+# scan. Two settings switch off harmless warnings: core.fsmonitor (no use in a
+# Git directory) and core.warnAmbiguousRefs (a branch and a tag with one name).
+# The binary gets them in GIT_CONFIG_PARAMETERS, the variable of "git -c". They
+# come last, so they win, and the other settings of the caller stay.
 run_gitleaks() {
     mounts=$1; shift
     if [ "$engine" = binary ]; then
-        gitleaks "$@"
+        env "GIT_CONFIG_PARAMETERS=${GIT_CONFIG_PARAMETERS:+$GIT_CONFIG_PARAMETERS }'core.fsmonitor=false' 'core.warnAmbiguousRefs=false'" \
+            gitleaks "$@"
         return
     fi
     run_count=$((run_count + 1))
@@ -170,7 +176,9 @@ run_gitleaks() {
     esac
     docker run --rm --network none --name "${SCAN_NAME_PREFIX}gitleaks-$$-$run_count" \
         --mount "$(bind_mount "$work")" \
-        -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
+        -e GIT_CONFIG_COUNT=3 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
+        -e GIT_CONFIG_KEY_1=core.fsmonitor -e GIT_CONFIG_VALUE_1=false \
+        -e GIT_CONFIG_KEY_2=core.warnAmbiguousRefs -e GIT_CONFIG_VALUE_2=false \
         "$@"
 }
 # gl <mounts> <gitleaks-command> <argument>...: gitleaks with the common options.
@@ -179,12 +187,22 @@ run_gitleaks() {
 # current directory applies. gitleaks also reads <source>/.gitleaksignore; in
 # git mode the source is the Git directory, not the working tree (see
 # require_repo), and in dir mode it is a directory of this script.
+# gitleaks ends with 0 when its git command fails, and then it did not read each
+# change. An error line in git mode therefore fails the call. A shared folder of
+# a container VM can cause this: it can show an old Git directory for a moment.
 gl() {
     m=$1 c=$2; shift 2
+    gl_status=0
     run_gitleaks "$m" "$c" --no-banner --no-color --log-level error --redact --exit-code 0 \
         --ignore-gitleaks-allow --gitleaks-ignore-path "$work/no-ignore" \
         --config "$work/config.toml" --report-format template \
-        --report-template "$work/report.tmpl" --report-path - "$@"
+        --report-template "$work/report.tmpl" --report-path - "$@" 2>"$work/gl-err" || gl_status=$?
+    cat "$work/gl-err" >&2
+    if [ "$c" = git ] && grep -q ' ERR ' "$work/gl-err"; then
+        echo "scan: gitleaks reported a Git error, so the scan is not complete; run it again" >&2
+        return 1
+    fi
+    return "$gl_status"
 }
 
 # --- configuration ------------------------------------------------------------
@@ -268,26 +286,49 @@ require_repo() {
         esac
         export GIT_INDEX_FILE
     fi
+    # A caller can also set a relative GIT_DIR. Make it absolute too: the gitleaks
+    # binary passes it to a Git command that runs in the Git directory.
+    if [ -n "${GIT_DIR:-}" ]; then
+        case $GIT_DIR in
+            /*) ;;
+            *) GIT_DIR=$(pwd -P)/$GIT_DIR ;;
+        esac
+        export GIT_DIR
+    fi
     # The Git commands below run at the top of the working tree. There a
     # relative --git-dir or --git-common-dir is relative to the current
     # directory in each Git version, so --path-format=absolute (Git 2.31) is
     # not needed.
     cd -- "$repo_top"
-    common=$(git rev-parse --git-common-dir)
+    common=$(git rev-parse --git-common-dir) || die "git rev-parse --git-common-dir failed"
     common=$(CDPATH='' cd -- "$common" && pwd -P)
     # gitleaks git runs on the Git directory of this working tree (its HEAD
     # and index). A .gitleaksignore in the working tree then does not apply.
-    git_dir=$(git rev-parse --git-dir)
+    git_dir=$(git rev-parse --git-dir) || die "git rev-parse --git-dir failed"
     git_dir=$(CDPATH='' cd -- "$git_dir" && pwd -P)
 }
 
+# default_level runs in $(...): die ends only that subshell, and the caller
+# passes the status on.
 default_level() {
     [ "$mode" = image ] && { echo fail; return; }
     if [ -n "${SCAN_REF:-}" ]; then
         refs=$SCAN_REF
     else
-        refs=$(git symbolic-ref -q --short HEAD 2>/dev/null || true)
-        refs="$refs $(git tag --points-at HEAD 2>/dev/null | tr '\n' ' ')"
+        # The full name: --short gives heads/portable when a tag portable exists.
+        # Exit 1 is a detached HEAD.
+        st=0
+        refs=$(git symbolic-ref -q HEAD) || st=$?
+        [ "$st" -le 1 ] || die "git symbolic-ref HEAD failed"
+        refs=${refs#refs/heads/}
+        # Exit 1 is a branch with no commit: no tag can point at it.
+        st=0
+        git rev-parse -q --verify HEAD >/dev/null || st=$?
+        [ "$st" -le 1 ] || die "git rev-parse HEAD failed"
+        if [ "$st" -eq 0 ]; then
+            tags=$(git tag --points-at HEAD) || die "git tag --points-at HEAD failed"
+            refs="$refs $tags"
+        fi
     fi
     for r in $refs; do
         case $r in
@@ -300,6 +341,9 @@ default_level() {
 # --- scans --------------------------------------------------------------------
 # Each scan appends "rule<TAB>file<TAB>line<TAB>commit" lines to $work/findings,
 # with file relative to the scanned root.
+# The output of Git and of the file tools of scan_tree goes to a file, not to a
+# pipe: a pipe hides the exit status of each command except the last, and die in
+# a loop of a pipe ends only the subshell.
 
 # strip_prefix <prefix>: remove <prefix> from the file column.
 strip_prefix() {
@@ -376,9 +420,11 @@ classify() {
 
 # classify_blobs <file>: <file> has "blob<TAB>path<TAB>commit" lines.
 classify_blobs() {
-    awk -F '\t' '!seen[$1]++ { print $1 }' "$1" | while IFS= read -r id; do
-        printf '%s\t%s\n' "$id" "$(git cat-file blob "$id" | hexdump_head)"
-    done >"$work/hex"
+    awk -F '\t' '!seen[$1]++ { print $1 }' "$1" >"$work/blob-ids"
+    while IFS= read -r id; do
+        git cat-file blob "$id" >"$work/blob" || die "git cat-file blob $id failed"
+        printf '%s\t%s\n' "$id" "$(hexdump_head <"$work/blob")"
+    done <"$work/blob-ids" >"$work/hex"
     awk -F '\t' -v OFS='\t' -v hexf="$work/hex" '
         BEGIN { while ((getline l < hexf) > 0) { split(l, a, "\t"); hex[a[1]] = a[2] } }
         { print $2, $3, hex[$1] }' "$1" | classify >>"$work/findings"
@@ -389,23 +435,29 @@ scan_tree() {
     rm -rf "$work/tree"
     mkdir -p "$work/tree/worktree" "$work/tree/index" "$work/tree/meta"
     # Tracked files as they are in the working tree (untracked and ignored files stay out).
+    git ls-files -z >"$work/ls-files" || die "git ls-files failed"
     # shellcheck disable=SC2016 # the inner sh expands $f
-    git ls-files -z | xargs -0 sh -c \
-        'for f do { [ -e "$f" ] || [ -L "$f" ]; } && printf "%s\0" "$f"; done; :' sh |
-        tar --null -T - -cf - | tar -xf - -C "$work/tree/worktree"
+    xargs -0 sh -c \
+        'for f do if [ -e "$f" ] || [ -L "$f" ]; then printf "%s\0" "$f" || exit; fi; done' sh \
+        <"$work/ls-files" >"$work/present" || die "xargs failed for the tracked files"
+    # The archive is stdin and stdout: GNU tar reads "a:b" after -f as a remote file.
+    tar --null -T - -cf - <"$work/present" >"$work/worktree.tar" || die "tar cannot read the tracked files"
+    tar -xf - -C "$work/tree/worktree" <"$work/worktree.tar" || die "tar cannot write the copy of the tracked files"
     # The staged content of each tracked file.
-    git checkout-index --all --prefix="$work/tree/index/"
+    git checkout-index --all --prefix="$work/tree/index/" || die "git checkout-index failed"
     # gitleaks does not read a symlink. Replace each symlink with a file that
     # holds its target text, as the modes staged and history see it.
-    find "$work/tree/worktree" "$work/tree/index" -type l | while IFS= read -r l; do
-        t=$(readlink -- "$l")
-        rm -f -- "$l"
-        printf '%s\n' "$t" >"$l"
-    done
-    git ls-files -z | tr '\0' '\n' >"$work/tree/meta/names-tree"
-    (cd "$work/tree" && find worktree index -type f) | while IFS= read -r f; do
+    find "$work/tree/worktree" "$work/tree/index" -type l -print0 >"$work/links" || die "find failed for the symlinks"
+    # shellcheck disable=SC2016 # the inner sh expands $l and $t
+    xargs -0 sh -c \
+        'for l do t=$(readlink -- "$l") && rm -f -- "$l" && printf "%s\n" "$t" >"$l" || exit; done' sh \
+        <"$work/links" || die "cannot replace a symlink"
+    tr '\0' '\n' <"$work/ls-files" >"$work/tree/meta/names-tree"
+    (cd "$work/tree" && find worktree index -type f) >"$work/files" || die "find failed for the files"
+    while IFS= read -r f; do
         printf '%s\t\t%s\n' "${f#*/}" "$(hexdump_head <"$work/tree/$f")"
-    done | classify >>"$work/findings"
+    done <"$work/files" >"$work/heads"
+    classify <"$work/heads" >>"$work/findings" || die "classify failed"
     gl none dir --max-archive-depth 3 "$work/tree" >"$work/raw" || die "gitleaks failed"
     strip_prefix "$work/tree/" <"$work/raw" | strip_prefix worktree/ | strip_prefix index/ |
         map_meta | sort -u >>"$work/findings"
@@ -415,7 +467,8 @@ scan_staged() {
     require_repo
     gl repo git --pre-commit --staged "$git_dir" >>"$work/findings" || die "gitleaks failed"
     # Each tracked file, not only the staged ones: the index is what the commit holds.
-    git ls-files -s -z | tr '\0' '\n' | while IFS='	' read -r meta path; do
+    git ls-files -s -z >"$work/ls-files" || die "git ls-files failed"
+    tr '\0' '\n' <"$work/ls-files" | while IFS='	' read -r meta path; do
         # shellcheck disable=SC2086 # <mode> <blob> <stage>
         set -- $meta
         [ "$1" = 160000 ] || printf '%s\t%s\t\n' "$2" "$path"
@@ -423,7 +476,8 @@ scan_staged() {
     classify_blobs "$work/blobs"
     rm -rf "$work/staged"
     mkdir -p "$work/staged/meta"
-    git diff --cached --name-only -z | tr '\0' '\n' >"$work/staged/meta/names-staged"
+    git diff --cached --name-only -z >"$work/diff" || die "git diff --cached failed"
+    tr '\0' '\n' <"$work/diff" >"$work/staged/meta/names-staged"
     gl none dir "$work/staged/meta" >"$work/raw" || die "gitleaks failed"
     strip_prefix "$work/staged/" <"$work/raw" | map_meta >>"$work/findings"
 }
@@ -440,9 +494,10 @@ scan_commits() {
     set +f
     : >"$work/blobs"
     while IFS= read -r c; do
-        git log -1 --format=%B "$c" >"$work/hist/meta/msg-$c"
+        git log -1 --format=%B "$c" >"$work/hist/meta/msg-$c" || die "git log -1 $c failed"
         # :<old mode> <new mode> <old blob> <new blob> <status><TAB><path>
-        git -c core.quotePath=false diff-tree -r -m --root --no-commit-id --no-abbrev "$c" >"$work/diff"
+        git -c core.quotePath=false diff-tree -r -m --root --no-commit-id --no-abbrev "$c" >"$work/diff" ||
+            die "git diff-tree $c failed"
         cut -f 2- "$work/diff" >"$work/hist/meta/names-$c"
         awk -F '\t' -v OFS='\t' -v c="$c" '{ split($1, a, " ") }
             a[5] != "D" && a[2] != "160000" { print a[4], $2, c }' "$work/diff" >>"$work/blobs"
@@ -555,7 +610,7 @@ if [ "$mode" = selftest ]; then
     exit $?
 fi
 
-[ -n "$level" ] || level=$(default_level)
+[ -n "$level" ] || level=$(default_level) || exit 2
 
 case $mode in
     tree) scan_tree ;;

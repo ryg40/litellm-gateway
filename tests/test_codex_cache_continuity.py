@@ -32,8 +32,8 @@ from test_chatgpt_session_id import Upstream, SYSTEM, FIRST, ANSWER, SECOND
 ROOT = Path(__file__).resolve().parents[1]
 ALIASES = {"luna": "gpt-6-luna", "gpt-6-luna": "gpt-6-luna", "sol": "gpt-6.2-sol",
            "gpt-6.1-sol": "gpt-6.1-sol", "gpt-6-sol": "gpt-6-sol",
-           "astra": "gpt-6.2-astra", "gpt-6-astra": "gpt-6-astra",
-           "gpt-6.2-sol": "gpt-6.2-sol", "gpt-6.2-astra": "gpt-6.2-astra"}
+           "astra": "gpt-6.3-astra",
+           "gpt-6.2-sol": "gpt-6.2-sol"}
 TOOLS = [{"type": "function", "function": {
     "name": "probe", "description": "Return a probe", "parameters": {"type": "object", "properties": {}}}}]
 
@@ -336,9 +336,9 @@ sys.exit(run_server())
         return expected
 
     def assert_instructions(self, body, model):
-        # For gpt-6.2-sol and gpt-6.2-astra the account proxies send the base instructions
+        # For the models of the hook the account proxies send the base instructions
         # as the first input item. Other models keep the instructions field.
-        if model in ("gpt-6.2-sol", "gpt-6.2-astra"):
+        if model in ("gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"):
             self.assertNotIn("instructions", body)
             first = body["input"][0]
             self.assertEqual((first["type"], first["role"]), ("message", "developer"))
@@ -406,7 +406,7 @@ sys.exit(run_server())
             self.assertEqual(json.dumps(body), json.dumps(expected))
             return body
 
-        for model in ("gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna", "gpt-6.1-terra"):
+        for model in ("gpt-6.2-sol", "gpt-6.3-astra", "gpt-6-luna", "gpt-6.1-terra"):
             for text in ("Synthetic rules.", ""):
                 with self.subTest(model=model, instructions=text):
                     body = send(model, {"instructions": text})
@@ -561,17 +561,17 @@ sys.exit(run_server())
         for grown in (False, False, True):
             requests, _ = self.post(self.gateways["quota"], self.body("astra", grown))
             self.assertEqual(self.names(requests), ["codex2"])
-            self.assert_boundary(requests, "gpt-6.2-astra")
+            self.assert_boundary(requests, "gpt-6.3-astra")
         self.usage["codex2"] = 100
         self.now[0] += quota_router.CACHE_SECONDS
         requests, _ = self.post(self.gateways["quota"], self.body("astra", True))
         self.assertEqual(self.names(requests), ["codex1"])
-        self.assert_boundary(requests, "gpt-6.2-astra")
+        self.assert_boundary(requests, "gpt-6.3-astra")
         self.usage.clear()
         self.now[0] += quota_router.CACHE_SECONDS
         requests, _ = self.post(self.gateways["quota"], self.body("astra", True))
         self.assertEqual(self.names(requests), ["codex3"])
-        self.assert_boundary(requests, "gpt-6.2-astra")
+        self.assert_boundary(requests, "gpt-6.3-astra")
 
     def test_quota_gateway_caller_id_is_dropped_but_prefix_stays_stable(self):
         for grown in (False, True):

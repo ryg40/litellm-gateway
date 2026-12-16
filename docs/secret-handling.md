@@ -64,7 +64,7 @@ scripts/scan.sh all                    # tree and history
 scripts/scan.sh selftest               # negative control
 ```
 
-Exit code: `0` clean, `1` finding, `2` usage or tool error.
+Exit code: `0` clean, `1` finding, `2` usage or tool error. An error of Git or `gitleaks` is a tool error, because the scan is then not complete. An unknown warning of Git inside `gitleaks` also gives `2`.
 
 Untracked and ignored files (`.env`, `secrets/`, `state/`) are not in the scan of `tree`. They cannot go to a remote. The `.gitignore` rules keep them out of the index.
 
@@ -94,12 +94,12 @@ What each mode reads:
 
 | Where | Default level |
 | --- | --- |
-| Branch `portable` | `fail` |
-| A tag `portable-v*` at `HEAD` | `fail` |
+| Branch `portable` or `portable-v*` | `fail` |
+| A tag `portable` or `portable-v*` at `HEAD` | `fail` |
 | Mode `image` | `fail` |
 | Other branches | `warn` |
 
-`--level warn` or `--level fail` sets the level. `SCAN_REF=<ref>` sets the ref that gives the default level, for example `SCAN_REF=refs/tags/portable-v0.1.0` in a CI job with a detached `HEAD`.
+`--level warn` or `--level fail` sets the level. `SCAN_REF=<ref>` sets the ref that gives the default level, for example `SCAN_REF=refs/tags/portable-v0.1.0` in a CI job with a detached `HEAD`. A full name in `SCAN_REF` gives `fail` only for `refs/heads/portable` and `refs/tags/portable-v*`.
 
 ### Image mode
 

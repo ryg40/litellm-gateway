@@ -4,7 +4,8 @@
 # Install with scripts/install-hooks.sh. See docs/secret-handling.md.
 #
 # A secret or a policy finding refuses the commit. A host value refuses the
-# commit on the branch portable; on other branches it prints a warning.
+# commit on a branch portable or portable-v*, and with a tag portable or
+# portable-v* at HEAD. In other cases it prints a warning.
 
 set -eu
 

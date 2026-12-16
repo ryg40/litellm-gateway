@@ -42,7 +42,9 @@ How to read this file:
 
 `gateway.example.com` and `local-llm.example` are placeholders. Replace them with your values.
 The base steps ran on Linux amd64 without a provider key.
-Not verified: these steps on a Mac ([docs/mac.md](docs/mac.md)).
+Verified on a Mac with Colima: Steps 1, 2, 4 and 6 to 8, and the scan of Step 9 ([docs/mac.md](docs/mac.md#colima-the-alternative)).
+Not verified with Colima: the option `--wait` of Step 6 and `scripts/build.sh test` of Step 9.
+Not verified on a Mac: the steps with Podman.
 
 Sections: [Terms](#terms), [Overview](#overview), [Prerequisites](#prerequisites), [Install](#install), [Optional components](#optional-components),
 [Mac specifics](#mac-specifics), [Components](#components), [How to remove it](#how-to-remove-it), [Reference](#reference),
@@ -178,8 +180,8 @@ Tests used Git 2.39.5, Compose 5.5.0 and Buildx 0.36.1.
 Not verified: the minimum versions themselves.
 They come from the upstream release where each option first appears.
 `sh scripts/check-prereqs.sh` checks each tool. It stops with exit code 1 when a hard requirement is missing, for example Node 22 instead of Node 24.
-Run it before Step 1. On a Mac the runtime is Podman, not Docker ([Mac specifics](#mac-specifics)).
-There, run it with `--runtime podman`.
+Run it before Step 1. On a Mac the runtime is Podman or Colima ([Mac specifics](#mac-specifics)).
+There, run it with `--runtime podman` for Podman, or with `--runtime docker` for Colima.
 The single commands are `git --version`, `docker compose version`, `docker buildx version`, `python3 --version` and `node --version`.
 
 The install contacts these hosts. A network with a registry proxy or TLS inspection needs the settings of [Mac specifics](#mac-specifics).
@@ -359,7 +361,7 @@ Warning: `.env` holds credentials. Do not add it to Git. Do not paste a key into
 ### Step 6: Build the image and start the stack
 
 ```sh
-docker compose up -d --build
+docker compose up -d --build --wait
 docker compose ps
 ```
 
@@ -370,16 +372,18 @@ The first command prints the build steps. Its last lines name the objects that C
  Network litellm_default Created
  Volume litellm_postgres-data Created
  Container litellm-database-1 Healthy
- Container litellm-gateway-1 Started
+ Container litellm-gateway-1 Healthy
 ```
 
-`docker compose ps` shows the two services. After the start period each one shows `(healthy)`.
-The line of `gateway` shows `127.0.0.1:4321->4000/tcp`. The first start takes up to 90 seconds.
+With `--wait`, the command ends when both services are healthy. Without it, the request of step 7 can come too early and fail with `Connection reset by peer`.
+After the build, a slow first start can take about 3 minutes: the health check has a start period of 90 seconds, then three more checks.
+If the command stops with an error, read `docker compose logs gateway`.
+`docker compose ps` shows the two services, each with `(healthy)`. The line of `gateway` shows `127.0.0.1:4321->4000/tcp`.
 One command builds the gateway image from `Dockerfile` and starts the two services of `compose.yaml`.
 
 Expected result: `docker compose ps` shows both services as healthy, with `127.0.0.1:4321->4000/tcp` for `gateway`.
 
-<details><summary>Drill-down: what <code>docker compose up -d --build</code> touches</summary>
+<details><summary>Drill-down: what <code>docker compose up -d --build --wait</code> touches</summary>
 
 | Piece | Detail |
 | --- | --- |
@@ -401,7 +405,7 @@ Two other ways to get the image ([docs/image.md](docs/image.md)):
 - `scripts/build.sh` builds the same target with `docker buildx bake -f docker-bake.hcl`. It first runs the target `smoke`, which starts Python in the image.
   It sets the labels for the revision, the version and the time from Git. The tag is `litellm-gateway:1.112.2-p<portable version>`.
   Compose uses that image only when `GATEWAY_IMAGE` in `.env` names it. The script pushes nothing without `--push`.
-- A released image: set `GATEWAY_IMAGE` in `.env` to the registry name with its index digest. Then run `docker compose up -d` without `--build`.
+- A released image: set `GATEWAY_IMAGE` in `.env` to the registry name with its index digest. Then run `docker compose up -d --wait` without `--build`.
 
 </details>
 
@@ -423,7 +427,7 @@ Expected result: the response is `"I'm alive!"`.
 | Request | One HTTP GET to the published address of `gateway`. Use the address of `GATEWAY_PORT` if you changed it. |
 | Provider requests | None. `/health/liveliness` sends no request to a provider. The health check of the containers uses the same path. |
 | Other health path | Not verified: the full `/health` endpoint of a proxy can send one request for each model. Do not use it for this check. |
-| No answer | Wait for the start period. Then read `docker compose ps` and `docker compose logs gateway`. |
+| No answer | Read `docker compose ps`. While `gateway` shows `(health: starting)`, wait. Then read `docker compose logs gateway`. |
 
 </details>
 
@@ -433,7 +437,7 @@ Expected result: the response is `"I'm alive!"`.
 python3 scripts/verify.py
 ```
 
-You see `Authentication passed; <n> model entries`. With the default configuration, the route `openrouter/*` gives more than 400 entries.
+You see `Authentication passed; <n> model entries`. With the default configuration and LiteLLM 1.112.2, `<n>` is 22.
 The script shows that the gateway refuses a request without a valid key and accepts the master key.
 
 Expected result: the script prints `Authentication passed; <n> model entries` and exits with code 0.
@@ -464,6 +468,7 @@ scripts/scan.sh tree
 The first command ends without an error when each test passes. The scan ends with exit code 0 when it has no finding.
 The tests show that the hooks work with the pinned LiteLLM version. The scan shows that the tracked files hold no secret.
 `scripts/scan.sh` stops with exit code 2 while the scanner image is absent. Pull the image once.
+`scripts/build.sh test` needs about 8.1 GiB of memory ([docs/mac.md](docs/mac.md#memory-of-the-vm)). With less memory, add swap or run the tests on a larger machine.
 
 Expected result: the tests pass, the scanner image is present, and the scan exits with code 0.
 
@@ -536,12 +541,13 @@ Warning: keep `name: litellm` in `compose.yaml` and do not use `-p`. Another pro
 
 ```sh
 python3 scripts/enable-anthropic.py
-docker compose up -d --force-recreate gateway
+docker compose up -d --force-recreate --wait gateway
 python3 scripts/verify.py --model anthropic/MODEL_ID
 ```
 
 The first command shows the hidden prompt `Separate Anthropic API key or OAuth token:`. Paste the credential. Press Enter.
-It then prints the path of the host gateway file and the recreate command. Replace `MODEL_ID` with an Anthropic model ID.
+It then prints the path of the host gateway file and the recreate command.
+With `--wait`, the second command ends when the gateway is healthy. Replace `MODEL_ID` with an Anthropic model ID.
 The route `anthropic/*` uses its own credential. The hidden prompt keeps the credential out of the shell history.
 
 Warning: do not paste the credential into a shell argument or a chat.
@@ -591,10 +597,13 @@ The script for the routes needs two logins or more.
    Not verified: the exact text of the URL and of the device code, and how long a device code stays valid.
 4. Run `python3 scripts/enable-codex.py`. It adds the Codex routes to the host gateway file and stops when a token file is missing.
 5. Run `docker compose -f compose.yaml -f compose.codex.yaml up -d --force-recreate`. It starts the account services and recreates the gateway.
+   Then run `docker compose -f compose.yaml -f compose.codex.yaml up -d --wait gateway`. It ends when the gateway is healthy.
+   With three logins, write `gateway codex3` at the end. Do not wait for `codex3` without a login.
+   Without a login, `codex3` can stay unhealthy, and a wait for all services can then fail.
 6. Run `python3 scripts/verify.py --model codex1/MODEL_ID --model codex2/MODEL_ID`. `MODEL_ID` is a model name of `config/gateway.codex.example.yaml`.
 
 With two logins, stop the third service: `docker compose -f compose.yaml -f compose.codex.yaml stop codex3`.
-Without a login it stays unhealthy and prints a device code again and again.
+Without a login, `codex3` can stay unhealthy, and a wait for all services can then fail. It also prints a device code again and again.
 Add `compose.codex.yaml` to `COMPOSE_FILE` in `.env` to include the services in each `docker compose` command.
 
 Warning: do not copy the refresh tokens of another client, for example a Codex CLI login, into `state/`. Concurrent refresh can break the original login.
@@ -647,10 +656,11 @@ Do the steps in this order: the login comes before the first start of the servic
 4. Copy `config/copilot.yaml` to `.local/config/copilot.yaml`. Keep only the ids of step 3. The tracked file holds placeholder ids.
    Then add `COPILOT_CONFIG=./.local/config/copilot.yaml` to `.env`.
 5. Add `compose.copilot.yaml` to `COMPOSE_FILE` in `.env`: `COMPOSE_FILE=compose.yaml:compose.copilot.yaml`. Keep a host override file last in the list.
-6. Run `docker compose up -d copilot`. Then run `docker compose ps copilot`. The status must be `healthy`.
+6. Run `docker compose up -d --wait copilot`. Then run `docker compose ps copilot`. The status must be `healthy`.
    `docker compose logs copilot | grep -c "ignoring and continuing"` must print 0: each counted line is an entry that the service dropped.
 7. Copy the `model_list` entries of `config/gateway.copilot.example.yaml` into the host gateway file. Keep the aliases that the service has.
-8. Run `docker compose up -d --force-recreate gateway`. The gateway reads `COPILOT_MASTER_KEY` and the new routes at a recreate only.
+8. Run `docker compose up -d --force-recreate --wait gateway`. The gateway reads `COPILOT_MASTER_KEY` and the new routes at a recreate only.
+   The command ends when the gateway is healthy.
 9. Run `python3 scripts/verify.py --model copilot/sonnet --model copilot/codex`. Not verified: a request without streaming, which this script sends.
 
 Warning: do not start the service before the login. Docker then makes `state/copilot/` with the owner `root`, and the service cannot write the key file.
@@ -704,17 +714,18 @@ Use an address that the host and the container `gateway` can both reach.
 
 ## Mac specifics
 
-Not verified: these steps on a Mac. [docs/mac.md](docs/mac.md) has the full steps and the sources.
+Verified on a Mac: the steps of the section [Colima, the alternative](docs/mac.md#colima-the-alternative), with `portable-v0.13.0`. That section names its limits.
+Not verified on a Mac: the steps with Podman. [docs/mac.md](docs/mac.md) has the full steps and the sources.
 The steps are the same as on Linux. The table gives the differences.
 
 | Step | Difference on a Mac |
 | --- | --- |
-| Prerequisites | The Mac has Apple silicon (`arm64`). You need a container runtime with a Linux `arm64` VM. Podman is the recommended replacement for Docker Desktop. Colima is an alternative; test it before you use it. Each Homebrew formula that [docs/mac.md](docs/mac.md) names has an `arm64` bottle. |
-| Prerequisites | With Homebrew: `brew install podman docker docker-compose node@24`. Add `cliPluginsExtraDirs` to `~/.docker/config.json`, so that the Docker CLI finds the Compose plugin. Put `$(brew --prefix node@24)/bin` first on `PATH`. Then run `sh scripts/check-prereqs.sh --runtime podman`. |
-| Prerequisites | Create the VM with `podman machine init --cpus 4 --memory 8192 --disk-size 60`. Start it with `podman machine start`. Set `DOCKER_HOST` to the Podman socket, so that `docker compose` and the scripts talk to Podman. |
+| Prerequisites | The Mac has Apple silicon (`arm64`). You need a container runtime with a Linux `arm64` VM. Podman is the recommended replacement for Docker Desktop. Colima is an alternative that ran with this repo on a Mac. Each Homebrew formula that [docs/mac.md](docs/mac.md) names has an `arm64` bottle. |
+| Prerequisites | With Homebrew: `brew install podman docker docker-compose node@24`. For Colima, install `colima` and `docker-buildx` in place of `podman`. Add `cliPluginsExtraDirs` to `~/.docker/config.json`, so that the Docker CLI finds the Compose plugin. Put `$(brew --prefix node@24)/bin` first on `PATH`. Then run `sh scripts/check-prereqs.sh --runtime podman` for Podman, or `sh scripts/check-prereqs.sh --runtime docker` for Colima. |
+| Prerequisites | With Podman, create the VM with `podman machine init --cpus 4 --memory 8192 --disk-size 60`. Start it with `podman machine start`. Set `DOCKER_HOST` to the Podman socket, so that `docker compose` and the scripts talk to Podman. With Colima, start the VM and select its Docker context as [Colima, the alternative](docs/mac.md#colima-the-alternative) says. |
 | 1 | Keep the checkout under `$HOME`. The Podman VM shares `/Users`, `/private` and `/var/folders` by default. Colima shares only `$HOME`. |
-| 6 | Build with `podman build --target gateway -t litellm-gateway:local .`. Then run `docker compose up -d` without `--build`. `scripts/build.sh` and `docker compose build` need `docker buildx`, which Podman does not have. The build makes a `linux/arm64` image. Not verified: the `arm64` gateway image at run time. |
-| 9 | Run the tests with `podman run` as [tests/README.md](tests/README.md) says, instead of `scripts/build.sh test`. `scripts/scan.sh` runs through `docker run` on `DOCKER_HOST`. With Colima, the macOS `$TMPDIR` is under `/var/folders`, which the Colima VM does not see. Set `TMPDIR` to a directory under `$HOME` first. |
+| 6 | With Colima, use the command of step 6. With Podman, build with `podman build --target gateway -t litellm-gateway:local .`. Then run `docker compose up -d --wait` without `--build`. `scripts/build.sh` and `docker compose build` need `docker buildx`, which Podman does not have. The build makes a `linux/arm64` image. Verified: the `arm64` gateway image runs with Colima and on a Linux `arm64` machine. Not verified: the build with Podman and the run of that image on a Mac. |
+| 9 | Run the tests as [tests/README.md](tests/README.md) says, instead of `scripts/build.sh test`. With Podman, replace `docker run` with `podman run`. They need the same memory as in step 9. `scripts/scan.sh` runs through `docker run`, which goes to Podman on `DOCKER_HOST`. With Colima, the macOS `$TMPDIR` is under `/var/folders`, which the Colima VM does not see. Set `TMPDIR` to a directory under `$HOME` first. |
 | Codex and Copilot | The services write to `state/` as the user `1000:1000`. Not verified: the directory owner on a Mac. |
 
 A work network can need more settings. Not verified: a run with a registry proxy or with TLS inspection.
@@ -761,7 +772,7 @@ Warning: do not set `PYTHONPATH` in a Compose file. Another value turns the hook
 | `litellm_versions.py` | It holds `TESTED_VERSIONS`, the list of the tested LiteLLM versions for all hooks. |
 | `responses_tool_finish.py` | It preserves completion-only function arguments and gives a completed streamed chat answer with tool calls the finish reason `tool_calls`. |
 | `chatgpt_session_id.py` | It gives each request for a `chatgpt` deployment a stable session id, for the prompt cache. |
-| `chatgpt_instructions.py` | For `gpt-6.2-sol` and `gpt-6.2-astra` only, it moves the non-empty instructions of the `chatgpt` provider from the field `instructions` into the first item of the input list, the stable start of the prompt. A request whose JSON key `extra_body` sets `instructions`, `input` or `model` goes out without this change. `CHATGPT_INSTRUCTIONS_HOOK=off` turns the hook off. |
+| `chatgpt_instructions.py` | For `gpt-6.2-sol`, `gpt-6.2-astra` and `gpt-6.3-astra` only, it moves the non-empty instructions of the `chatgpt` provider from the field `instructions` into the first item of the input list, the stable start of the prompt. A request whose JSON key `extra_body` sets `instructions`, `input` or `model` goes out without this change. `CHATGPT_INSTRUCTIONS_HOOK=off` turns the hook off. |
 | `chatgpt_auth_file.py` | It permits one ChatGPT account for each deployment. It is a prototype and off by default. |
 | `model_capability_ids.py` | It restores explicit GPT capability lookup keys on LiteLLM 1.109.1, 1.110.2, 1.111.1 and 1.112.2 without copying deployment prices. |
 
@@ -1050,7 +1061,7 @@ Keep the file generic: placeholders only, no host name, no account name and no p
 To refresh the file:
 
 1. Compare the quick start of [README.md](README.md) with the nine steps.
-   Keep each command; this file also separates the optional hooks, the provider keys and the scanner pull.
+   Keep each command; this file also separates the optional hooks and the provider keys.
 2. Compare each row of the table with its source.
    Change the text where the source changed, including the inventories in [Reference](#reference).
 3. Check each repository path with `git ls-files`.

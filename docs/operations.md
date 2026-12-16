@@ -152,10 +152,16 @@ The image pins the LiteLLM base image by index digest ([image.md](image.md)).
 
    ```sh
    docker compose up -d --build
+   docker compose up -d --wait gateway
    python3 scripts/verify.py --model MODEL_ID
    ```
 
-   For a running stack, also with a local build, do not run this command. Use "Upgrade a running stack" below.
+   The second command ends when the gateway is healthy. It does not wait for `codex3`. Without a login, `codex3` can stay unhealthy, and a wait for all services can then fail.
+   With one Codex login and `compose.codex.yaml` in `COMPOSE_FILE`, the first command starts `codex-router`, which waits for a healthy `codex2`.
+   In that case, run `docker compose build gateway`, then the commands of the row "One" in [codex-services.md](codex-services.md#one-two-or-three-accounts), then `verify.py`.
+   When Copilot is enabled, also run `docker compose up -d --wait copilot` before `verify.py`.
+
+   For a running stack, also with a local build, do not run these commands. Use "Upgrade a running stack" below.
 8. For the Codex routes, test xhigh chat and streaming tool calls ([codex-services.md](codex-services.md)).
 
 A deployment that uses a released image sets `GATEWAY_IMAGE` to the new digest ([host-configuration.md](host-configuration.md)) and recreates the services in the order of "Upgrade a running stack".
@@ -468,7 +474,7 @@ Two rehearsals of 1.111.1 to 1.112.2 and back on a new database, with synthetic 
 LiteLLM 1.112.0 changes these results for a client:
 
 - A virtual key that sends `fallbacks` in `extra_body` gets HTTP 401, "fallbacks is not allowed in request body", until an admin opts in (upstream PR 48373). 1.111.1 accepted the request.
-- The cost map has rows for `gpt-6.2-sol` and `gpt-6.2-astra` with the provider `openai` (upstream PR 52316). The example configurations still give their prices in `model_info` ([image.md](image.md)).
+- The cost map has rows for `gpt-6.2-sol` and `gpt-6.2-astra` with the provider `openai` (upstream PR 52316). `config/gateway.codex.example.yaml` still gives the prices of `gpt-6.2-sol` in `model_info` ([image.md](image.md)). The example configurations have no entry for `gpt-6.2-astra`.
 - Upstream asks clients to remove `previous_response_id` from chat and Messages requests (upstream PR 53038). A chat request with it got HTTP 200 from 1.111.1 and 1.112.2, and both sent the field to the stub. Not verified: a chat request with it on a Codex route.
 - A filter of the spend logs by the `user_id` or the key of another user gets HTTP 403 (upstream PR 52449); a filter by `key_alias` needs the full alias (upstream PR 47795). Not verified in a run.
 - The UI has no old username and password login page (upstream PR 53205). Not verified in a run: a UI login.

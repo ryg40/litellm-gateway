@@ -102,7 +102,7 @@ class InstalledTransformTests(unittest.TestCase):
                 self.assertNotEqual(request["input"][0], developer(get_chatgpt_default_instructions()))
                 body = final_body([USER], {"instructions": "Extra rules."}, model)
                 self.assertEqual(body["instructions"], "Extra rules.")
-        for model in ("gpt-6.2-sol", "gpt-6.2-astra", "responses/gpt-6.2-sol"):
+        for model in ("gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra", "responses/gpt-6.2-sol"):
             with self.subTest(model=model):
                 self.assertNotIn("instructions", transform([USER], model))
 

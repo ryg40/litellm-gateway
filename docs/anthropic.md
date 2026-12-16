@@ -44,8 +44,10 @@ Do not copy an existing Claude Code OAuth token. The installer needs no refresh 
 3. Recreate the gateway. The gateway reads `.env` only when the container starts.
 
    ```sh
-   docker compose up -d --force-recreate gateway
+   docker compose up -d --force-recreate --wait gateway
    ```
+
+   With `--wait`, the command ends when the gateway is healthy. If it stops with an error, read `docker compose logs gateway`.
 
 4. Test an available model. Replace `MODEL_ID` with an Anthropic model ID.
 

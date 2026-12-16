@@ -152,20 +152,22 @@ If the service starts first, Docker makes `state/copilot/` with the owner `root`
 6. Start the service. The command does not change the gateway.
 
    ```sh
-   docker compose up -d copilot
+   docker compose up -d --wait copilot
    docker compose ps copilot
    docker compose logs copilot | grep -c "ignoring and continuing"
    ```
 
-   The status must be `healthy` and the count must be 0. Each counted line is an entry that the service dropped.
+   With `--wait`, the first command ends when the service is healthy. The status must be `healthy` and the count must be 0. Each counted line is an entry that the service dropped.
 
 7. Add the routes to the host gateway file. Copy the entries of `model_list` from `config/gateway.copilot.example.yaml` and keep the aliases that the service has.
 
 8. Recreate the gateway. It reads `COPILOT_MASTER_KEY` and the new routes at a recreate only.
 
    ```sh
-   docker compose up -d --force-recreate gateway
+   docker compose up -d --force-recreate --wait gateway
    ```
+
+   With `--wait`, the command ends when the gateway is healthy.
 
 9. Test the API paths of the service. `copilot/sonnet` uses `/chat/completions`. `copilot/codex` uses `/responses`: the service changes the chat request.
    The embedding routes use `/embeddings`.
