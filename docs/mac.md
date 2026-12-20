@@ -312,7 +312,7 @@ scripts/build.sh
 sh tests/test_image.sh litellm-gateway:<tag>
 ```
 
-`docker images litellm-gateway` shows the tag, for example `1.112.2-p0.13.0`.
+`docker images litellm-gateway` shows the tag, for example `1.114.2-pX.Y.Z`.
 The revision label of an image of `docker compose up -d --build` is `unknown`, so the label check fails for it.
 
 For the `release` target, the default builder is sufficient with Docker Engine 29, because the engine uses the containerd image store.

@@ -205,7 +205,7 @@ The gateway takes the cost header of the account service when the answer has one
 This holds for the explicit routes `codexN/*` and for `codex-auto/*` with the native fallback. Rehearsals with a stub provider observed this.
 `codex-router` does not pass that header (`image/routers/quota_router.py`): through the router, each `codex-auto/*` request gets the configured price.
 Streams get the configured price too. A rehearsal with a stub provider observed these two results with 1.109.1 and 1.110.2.
-Not run with 1.111.1 or 1.112.2: a request through the router, and a stream on these routes. Not verified: the cost with a 1.112.2 account service.
+Not run with 1.111.1, 1.112.2 or 1.114.2: a request through the router, and a stream on these routes. Not verified: the cost with a 1.112.2 or 1.114.2 account service.
 
 `codex-auto/*` uses the native fallback of LiteLLM. The three-account default is `codex3`, then `codex2`, then `codex1` (`max_fallbacks: 2`).
 With two accounts, the primary is `codex2` and the sole fallback is `codex1`.
@@ -239,8 +239,8 @@ The hook `image/hooks/chatgpt_session_id.py` sets that id in each proxy that has
     A later system or developer turn does not change the id. A request without such leading items keeps the id of the earlier hook.
   A conversation that grows with user and assistant turns keeps its id. Another first user message gives another id.
 - A request with a non-empty string `prompt_cache_key` and no client id gets that key as its id. An empty key gives no id; then the hash above applies. The `chatgpt` provider does not send the key to ChatGPT.
-  A key of more than 64 characters, or with a character that is not printable ASCII or an outer space, becomes its SHA-256 hex digest. The `session_id` header then stays valid, as in the `prompt_cache_key` step of the `chatgpt` provider of LiteLLM 1.111.1 and 1.112.2.
-  Through the gateway the key reaches the router, also with the Chat-to-Responses conversion (checked with 1.111.1 and 1.112.2 in `tests/test_codex_cache_continuity.py`).
+  A key of more than 64 characters, or with a character that is not printable ASCII or an outer space, becomes its SHA-256 hex digest. The `session_id` header then stays valid, as in the `prompt_cache_key` step of the `chatgpt` provider of LiteLLM 1.111.1, 1.112.2 and 1.114.2.
+  Through the gateway the key reaches the router, also with the Chat-to-Responses conversion (checked with 1.111.1, 1.112.2 and 1.114.2 in `tests/test_codex_cache_continuity.py`).
   A client with a stable system prompt and tools can send one key for each job. Each new job then asks ChatGPT for the same cache server.
   This is a preference, not a cache hit: ChatGPT can send a request with that id to another server, for example under load. Not verified: the cache-read share with a shared key.
 - A client id applies when the client sends it to the proxy that has the `chatgpt` deployment: an account service, or the gateway of the prototype. There the client sets its own id with `litellm_session_id` in the request body. The hook also honors `litellm_session_id` in the JSON key `extra_body` of the request body, `session_id`, `metadata.session_id` and the header `x-litellm-session-id`.
@@ -290,7 +290,7 @@ The hook `image/hooks/chatgpt_instructions.py` acts only on `gpt-6.2-sol`, `gpt-
 Two request bodies differ here. The body from the gateway or `codex-router` to an account service is the client body: a chat system prompt, or the `instructions` of a Responses client, is still in it.
 The account service builds the final ChatGPT body; the hook changes only that body. LiteLLM merges the JSON key `extra_body` of the request into that body after the provider transformation.
 When `extra_body` sets `instructions` (also an empty value), `input` or `model`, the hook undoes its change. The body then goes out as without the hook: the field `instructions` with the base text or the `extra_body` value, no `developer` item from the hook, and the `extra_body` values. Only a request without these three keys in `extra_body` gets the `developer` item.
-The undo removes only the item object that the hook put into this request, never a client `developer` item with the same text. It restores the `instructions` value and the key order of the request, so the body has the same bytes as without the hook (tested on 1.111.1 and 1.112.2). The record of the change stays on that item object in the process and goes away with the request.
+The undo removes only the item object that the hook put into this request, never a client `developer` item with the same text. It restores the `instructions` value and the key order of the request, so the body has the same bytes as without the hook (tested on 1.111.1, 1.112.2 and 1.114.2). The record of the change stays on that item object in the process and goes away with the request.
 The hook needs the provider method `transform_extra_body`. On a LiteLLM version without it (1.103.0), the hook changes nothing, and the other hooks of the image still install.
 `CHATGPT_INSTRUCTIONS_HOOK=off` in the environment of an account service turns the hook off. Not verified: the cache gain with a real ChatGPT account, and whether a `developer` item has the same priority for the model as the field `instructions`.
 

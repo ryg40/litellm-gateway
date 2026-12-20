@@ -134,9 +134,12 @@ The image pins the LiteLLM base image by index digest ([image.md](image.md)).
    ```
 
 2. Verify the signature of the release with the cosign command of the upstream release notes, when cosign is available.
-   The signature of the pinned 1.112.2 digest passed this check (cosign from its container image, with the identity of the release notes).
+   The signature of the pinned 1.114.2 digest passed this check (cosign from its container image, with the identity of the release notes).
 3. Set `BASE_IMAGE` (with the index digest) and `LITELLM_VERSION` in `Dockerfile` and in `docker-bake.hcl`.
 4. Read the upstream change of the files that the hooks patch. `scripts/fetch-upstream.sh` gets the release for a comparison ([remotes.md](remotes.md)).
+   The hooks run only in Python. Keep `LITELLM_RUST_FIRST` unset. The base image, this image and the Compose files do not set it.
+   When it is `true`, the base image starts a Rust forwarding gateway in front of Python.
+   In a stub run of 1.114.2 with a lean configuration, Anthropic `/v1/messages` then went past Python: no Python access-log line, no proxy hook, no callback.
 5. Add the version to `TESTED_VERSIONS` in `image/hooks/litellm_versions.py`. The list is the same for all hooks.
    `sitecustomize.py` stops the start of each process on a version that is not in the list, before it imports LiteLLM.
    The message names the version that it found, the tested versions and this procedure.
@@ -352,8 +355,10 @@ the option keeps the time with a Compose file that does not set it.
    ```
 
    Then stop the older gateway. The block writes the status of each step into `$run/stop-status`.
-   A 1.109.1 gateway has no delivery rows, so this stop has no delivery query.
-   A 1.110.2 gateway has them; the newer gateway applies the rows that it leaves `pending`.
+   A gateway of 1.110 to 1.112 writes the spend of each request through a delivery row.
+   A 1.114 gateway applies a row that the older gateway leaves `pending` only with `use_spend_logs_ledger: true` (upstream PR 58604).
+   With the default, such a row stays `pending`. The block therefore exports the rows that are not `applied` after the stop, and stops when there is one.
+   The block needs an older gateway of 1.110 or later: a 1.109.1 database has no delivery table.
 
    ```sh
    (
@@ -374,11 +379,18 @@ the option keeps the time with a Compose file that does not set it.
      code=$(docker inspect -f '{{.State.ExitCode}}' "$gateway") || code=unknown; echo "exit=$code" >> "$run/stop-status"
      rc=0; docker compose logs --since "$stopped_at" gateway > "$run/gateway-stop.log" 2>&1 || rc=$?; echo "log=$rc" >> "$run/stop-status"
      rc=0; grep -q 'Application shutdown complete' "$run/gateway-stop.log" || rc=$?; echo "marker=$rc" >> "$run/stop-status"
+     rc=0; sql "select delivery_id, state, attempts, created_at from \"LiteLLM_SpendLogDelivery\" where state <> 'applied'" \
+       > "$run/deliveries-not-applied" || rc=$?; echo "export=$rc" >> "$run/stop-status"
+     rc=0; test ! -s "$run/deliveries-not-applied" || rc=1; echo "applied=$rc" >> "$run/stop-status"
      stops=$(cat "$run/stop-status"); echo "$stops"
-     test "$stops" = "$(printf 'stop=0\nexit=0\nlog=0\nmarker=0')" || { echo "STOP: the older gateway did not stop cleanly"; exit 1; }
-     echo "ok: the older gateway stopped cleanly"
+     test "$stops" = "$(printf 'stop=0\nexit=0\nlog=0\nmarker=0\nexport=0\napplied=0')" ||
+       { echo "STOP: the older gateway did not stop cleanly, or left rows that are not applied ($run)"; exit 1; }
+     echo "ok: the older gateway stopped cleanly, and each delivery row is applied"
    )
    ```
+
+   After a `STOP` of this block, the older gateway is stopped. Find the cause in the run directory before a next step.
+   Start the older gateway again with `docker compose start gateway` when the stack must serve: a gateway of 1.110 to 1.112 applies its `pending` rows. A next attempt is a new run from `start_run`.
 
    After its `ok:` line, start the new gateway: the block needs the clean stop of this run, and checks the image and the address of the new gateway.
 
@@ -389,7 +401,7 @@ the option keeps the time with a Compose file that does not set it.
      : "${run:?}"
      in_project
      stops=$(cat "$run/stop-status")
-     test "$stops" = "$(printf 'stop=0\nexit=0\nlog=0\nmarker=0')" || { echo "STOP: no clean stop of the older gateway in this run"; exit 1; }
+     test "$stops" = "$(printf 'stop=0\nexit=0\nlog=0\nmarker=0\nexport=0\napplied=0')" || { echo "STOP: no clean stop of the older gateway in this run"; exit 1; }
      image=$(value "$run/new-image"); expected=$(value "$run/new-image-id"); base=$(value "$run/base")
      GATEWAY_IMAGE="$image" docker compose up -d --no-deps --no-build --timeout 60 gateway
      i=0; until curl -fs -m 5 -o /dev/null "$base/health/liveliness"; do
@@ -498,11 +510,76 @@ services:
 ```
 
 Not verified in a run: a Gemini Agents request.
-Not run with the 1.112.2 image: the blocks of this page. Not verified: these steps on a database with real rows.
+The blocks of this page ran with the 1.112.2 image as the older image of the move to 1.114.2 (the end of "Roll the gateway back"). Not verified: these steps on a database with real rows.
+
+Rehearsals of 1.112.2 to 1.114.2 and back on new databases, with synthetic keys and a stub provider, showed:
+
+- 1.114.2 applies 13 new migrations on a 1.112.2 database (265 to 278). They add columns with defaults, three tables, their indexes and a trigger.
+  One migration drops two tables that an earlier migration of the same set adds. No migration drops or renames a table or a column of 1.112.2.
+- After the migrations, 1.114.2 builds the missing indexes of the request-log tables concurrently, and logs "Request-log indexes are all in place".
+  On the 1.112.2 database it built three indexes of `LiteLLM_SpendLogDelivery`. Four older migrations of 1.114.2 no longer build their indexes; this step builds them.
+- 1.112.2 starts on the 1.114.2 schema. Its log names 12 newer migrations ("NEWER than any migration"), and it applies none ("No pending migrations to apply").
+  The schema dumps before and after are equal. Keys of each version work on the other version, and the spend of each key adds up.
+- 1.114.2 holds back one destructive migration, `20261210013000_restore_daily_team_spend_key` (upstream PR 57621). It is not a Prisma migration.
+  A 1.114.2 gateway checks it at each heartbeat (every 60 seconds). It runs the file when every live gateway reports the same newest migration, and no gateway saw another one for one hour.
+  `LITELLM_DESTRUCTIVE_MIGRATION_QUIET_SECONDS` sets this time (default 3600, at least 180), and `LITELLM_DISABLE_DESTRUCTIVE_MIGRATIONS=true` turns the step off.
+  A running 1.112.2 gateway reports no newest migration, so it holds the file back. The log line is "Destructive migration ... is waiting".
+- The file replaces a wider unique key of `LiteLLM_DailyTeamSpend` (with `user_id` and `ai_tool`) when the database has it. The migrations of 1.112.2 and 1.114.2 do not make that key.
+  On a 1.112.2 database, the file therefore changes no index. It only records its name in `LiteLLM_DestructiveMigration`.
+  With 180 seconds, the file ran 159 seconds after the stop of a 1.112.2 gateway beside the 1.114.2 gateway. The schema dumps before and after were equal.
+  Then 1.112.2 started on the database and charged keys of both versions and a key of a team. A rollback to 1.112.2 therefore stays possible after the hour.
+- 1.114.2 with the default setting writes no delivery row for chat and Responses requests, with and without streaming (upstream PR 58604).
+  It writes the key spend and the daily spend from queues in memory, every 10 to 15 seconds (`PROXY_BATCH_WRITE_AT`, 10 seconds, plus up to 5 seconds).
+  With `general_settings.use_spend_logs_ledger: true`, each of these requests wrote a delivery row, and the next spend cycle applied it.
+  1.112.2 has the same setting, with the default `true`.
+  In both settings, the key spend and the daily spend were the sum of the costs. The example configurations set `disable_spend_logs: true`, so no run wrote a spend row.
+- A stop with the backlog of 30 requests and a grace period of 60 seconds exited with code 0 after 32 seconds (default) and 33 seconds (ledger).
+  The 28 finished requests were in the key spend and the daily spend. The 2 requests of 45 seconds got HTTP 500.
+- A SIGKILL directly after 12 requests lost the spend of all 12 and left no delivery row, in both settings and also for 1.112.2.
+  With the default, the key spend of 12 requests reached the database 13 to 26 seconds after the last request. Kills 5, 12 and 20 seconds after the requests lost all 12.
+  With the ledger setting, the delivery rows existed after 9 to 15 seconds, and the key spend after 29 to 31 seconds.
+- A SIGKILL after the delivery rows of 12 requests existed left 12 `pending` rows.
+  1.112.2 applied the rows of a killed 1.114.2 with the ledger setting within 40 seconds, and 1.114.2 with the ledger setting the rows of a killed 1.112.2.
+  1.114.2 with the default setting applied neither in 100 seconds and through its clean stop: it does not read the delivery table. The stop of the older gateway in "Upgrade a running stack" therefore stops on such a row.
+- The blocks of this page read `in_flight_requests` of `/health/backlog`, the log line `Application shutdown complete` and the states of the delivery rows. 1.114.2 gives the first two in the form of 1.112.2.
+
+The stack keeps the upstream default of `use_spend_logs_ledger`. On the paths of the blocks (an idle wait, then a stop with a grace period of 60 seconds), neither setting lost spend.
+A kill loses spend in both settings. The ledger setting keeps the requests of a shorter time before the kill as `pending` rows, and only a gateway that reads the delivery table applies them.
+The stop block of the upgrade stops on a row that is not `applied` before the 1.114.2 gateway starts. A host that sets `use_spend_logs_ledger: true` gets the delivery rows of 1.112.2 back, and the blocks work with both settings.
+
+LiteLLM 1.113.0 to 1.114.2 change these results for a client:
+
+- Spend of the example configurations goes through the spend queues, not through delivery rows (upstream PR 58604, the list above). The key spend and the daily spend do not change.
+- A request whose `Content-Type` does not match its body can get HTTP 401 or 403 (upstream PR 59548, 1.114.1).
+  In a rehearsal, a chat request with a JSON body and `Content-Type: text/plain` got HTTP 200 with a virtual key on 1.112.2 and on 1.114.2. With a form type, it got HTTP 400 on both. Not verified: a case that gets 401 or 403.
+- A bridged `/v1/responses` request with a message without a `role` gets HTTP 400 (upstream PR 56421). Before, it counted as a message of the user.
+  In a stub run, 1.112.2 gave HTTP 200 and 1.114.2 gave HTTP 400 "Missing required parameter: 'input[0].role'". The hooks of the image always set a role.
+- `gpt-sol-latest` and `gpt-astra-latest` resolve to GPT-6.2 (upstream PR 56158), and limits of a `latest` alias apply to the versioned model (upstream PRs 55226 and 55762). The example configurations name no `latest` alias.
+- Spend reconciliation and prompt cache alerts stay off unless `LITELLM_ENABLE_EXPERIMENTAL_SPEND_RECONCILIATION` or `LITELLM_ENABLE_EXPERIMENTAL_PROMPT_CACHE_ALERTS` is `true` (upstream PR 59822, 1.114.2). The example configurations use neither feature.
+- `/v1/messages` with adaptive thinking and no effort uses the effort `high` and bills more output (upstream PR 55707, 1.114.0). A client that wants less output sets the effort, for example `medium`.
+  This applies to the `anthropic/*` route of `scripts/enable-anthropic.py`. The example configurations have no such route. Not verified in a run.
+- A deployment of Opus 5.5, Fable or Mythos needs `drop_params` when a client sends `reasoning_effort: none` (upstream PR 55848, 1.114.0).
+  The example configurations set no `drop_params` and have no such deployment. Not verified in a run.
+
+Two items of 1.113.0 to 1.114.2 are for the operator of a host:
+
+- A Bedrock deployment needs the IAM permission `bedrock-websearch:InvokeSearch` in its role when a client sends the `web_search` tool by default, for example Codex (upstream PR 58019, 1.113.3).
+  Without it, Bedrock answers HTTP 403. The example configurations have no Bedrock entry. A host with Bedrock entries adds the permission before the move. Not verified in a run.
+- The start of the gateway stops when the Rust database pool cannot connect (upstream PR 56427, 1.113.5). Before, the gateway started and failed each request of a virtual key with HTTP 503.
+  The pool opens by default. It takes 2 of the connections of `database_connection_pool_limit` (default 10).
+  A connect that gets no answer stops after 5 seconds (upstream PR 56443, 1.113.5). `general_settings.database_connect_timeout` sets this time in seconds, and `0` gives the old wait without a limit.
+  The gateway adds the value to `DATABASE_URL` as `connect_timeout`. The example configurations do not set it.
+  In `compose.yaml`, the gateway waits for a healthy database (`depends_on` with `service_healthy`, `pg_isready`), so `docker compose up` starts it after the database is ready.
+  When the gateway starts before the database is ready, it exits, and `restart: unless-stopped` starts it again. `compose.yaml` does not change.
+  Not verified in a run: a start of 1.114.2 without a ready database, and the 5 seconds (the evidence is the release notes and the source).
+
+The other action-required items of 1.113.0 to 1.114.2 concern the Messages API, Azure, pass-through routes, budgets of the enterprise edition, pip installs, MCP OAuth and guardrails.
+[image.md](image.md) and [anthropic.md](anthropic.md) describe the items that touch the image and the Anthropic routes.
 
 ### Roll the gateway back
 
 No delivery row other than `applied` is necessary, but it does not prove that no spend is lost: a kill can leave `pending` rows, and it can also lose spend that has no row yet.
+A 1.114 gateway with the default setting writes no delivery row for the requests of the example configurations. It writes their spend from queues in memory (upstream PR 58604).
 The steps below therefore reconcile a fresh canary key with records of the client.
 This check covers the canary requests only. They take the spend path of all keys, after new requests have stopped.
 For the requests of other keys before step 1, the evidence is the idle wait, the clean stop and the delivery rows, not a reconciliation for each key.
@@ -548,7 +625,7 @@ and with `UPGRADE_RUN` set to the run directory of the upgrade. Each block write
    ```
 
 3. Wait until the gateway is idle: the block waits until `in_flight_requests` is 1 (the check itself) for 30 seconds in a row,
-   then 40 seconds more, in which two spend cycles apply the last delivery rows. Then it shows the delivery rows. It stops after 200 samples without such an interval.
+   then 40 seconds more, in which two spend cycles apply the last delivery rows and write the spend queues. Then it shows the delivery rows. It stops after 200 samples without such an interval.
 
    ```sh
    (
@@ -594,11 +671,11 @@ and with `UPGRADE_RUN` set to the run directory of the upgrade. Each block write
 5. Read the totals again and decide. The block prints `GO` only when all of these hold:
    - all six status values are 0;
    - the export of the rows that are not `applied` exists and is empty;
-   - the counts have at least one `applied` row and no other state;
+   - the counts have no state other than `applied`;
    - the increase since step 2 equals the records of step 2: 3 requests, and their cost in the key spend and in the daily spend.
 
-   The canary requests of step 2 make delivery rows, and LiteLLM keeps `applied` rows for at least one day (`cleanup_applied`, `retention_days=1`):
-   counts without an `applied` row contradict the canary. A cost matches when the increase is positive and within one millionth of the expected cost.
+   A 1.114 gateway with the default setting makes no delivery row for the canary requests. The counts can then be empty, or hold only the rows of an older gateway.
+   The canary reconciliation decides. A cost matches when the increase is positive and within one millionth of the expected cost.
 
    ```sh
    (
@@ -612,8 +689,8 @@ and with `UPGRADE_RUN` set to the run directory of the upgrade. Each block write
      test "$stops" = "$(printf 'stop=0\nexit=0\nlog=0\nmarker=0\nexport=0\ncounts=0')" || { echo "STOP: the stop is not clean (stop-status)"; exit 1; }
      test -f "$run/deliveries-not-applied" || { echo "STOP: no export of the rows that are not applied"; exit 1; }
      test ! -s "$run/deliveries-not-applied" || { echo "STOP: the export holds rows that are not applied"; exit 1; }
-     printf '%s\n' "$counts" | awk -F'|' 'NF == 0 { next } NF != 2 || $2 !~ /^[0-9]+$/ { bad = 1 } $1 == "applied" && $2 > 0 { seen = 1 }
-       END { exit bad || !seen }' || { echo "STOP: the delivery counts are malformed or have no applied row"; exit 1; }
+     printf '%s\n' "$counts" | awk -F'|' 'NF == 0 { next } NF != 2 || $2 !~ /^[0-9]+$/ { bad = 1 }
+       END { exit bad }' || { echo "STOP: the delivery counts are malformed"; exit 1; }
      others=$(printf '%s\n' "$counts" | awk -F'|' 'NF && $1 != "applied" { printf "%s %s; ", $2, $1 }')
      test -z "$others" || { echo "STOP: delivery rows that are not applied: $others"; exit 1; }
      case $result in *': match') ;; *) echo "STOP: the canary spend is DIFFERENT"; exit 1 ;; esac
@@ -626,8 +703,8 @@ and with `UPGRADE_RUN` set to the run directory of the upgrade. Each block write
 
    - The stop is not clean: `exit=137` is a kill, `exit=unknown` a missing container, `marker=1` no shutdown line from this stop,
      and `export` or `counts` other than 0 no reading of the delivery rows.
-   - Rows are `pending`: only a gateway of 1.110 or later applies them. Rows are `parked`: no code moves them back to `pending`.
-   - The export holds rows, or the counts have no `applied` row: the two readings contradict each other or the canary.
+   - Rows are `pending`: a gateway of 1.110 to 1.112 applies them, and a 1.114 gateway only with `use_spend_logs_ledger: true`. Rows are `parked`: no code moves them back to `pending`.
+   - The export holds rows, and the counts show no other state than `applied`: the two readings contradict each other.
    - The canary spend is `DIFFERENT`, also with `pending` rows: rows of other keys do not explain the canary.
    - A file is missing or malformed, or the totals have no reading: a missing reading is not a zero.
 
@@ -718,6 +795,20 @@ Each block ended with status 0 and without a `STOP` line.
   The older gateway charged its canary request, and a key of before the upgrade still worked.
 
 Not run with the 1.111.1 image: the block of the local build, the failure cases and the stub tests of the list above. The text of the blocks did not change.
+
+With a local build of the 1.114.2 gateway image as `NEW_IMAGE` and the 1.112.2 gateway image as the older image, the 14 blocks ran as written in such a project.
+The project had the gateway, the database, a stub and a light service on the gateway image in place of an account service, for the recreate block. It had no Codex, router or Copilot service.
+
+- The blocks of the earlier text ended with status 0 and `GO`. Step 5 passed only on the 3 `applied` rows of the 1.112.2 gateway: the canary requests of 1.114.2 made no row.
+  Its check of an `applied` row fails on a database without such rows (not run). The stop of the older gateway accepted any row that is not `applied`.
+- The blocks of this text ran two times: with the default setting, and with `use_spend_logs_ledger: true` on both gateways. Each block ended with status 0 and its `ok:` line.
+  The older gateway stopped with `stop=0 exit=0 log=0 marker=0 export=0 applied=0`, and 1.114.2 applied 13 migrations. A key of before the upgrade worked on both gateways.
+  Rollback: baselines `0|0|0`, 3 priced canary requests, all six stop values 0, `match` with +3 requests and +0.000021, and `GO`. The older gateway charged its canary request at the sixth poll.
+- Controls, in both runs: with a `parked` row, the stop block of the upgrade stopped the older gateway and ended with `applied=1` and a `STOP` line.
+  The start block then refused a stop status in the four-line form of the earlier text, and started no gateway.
+  Step 5 on copies of the rollback run: empty counts gave `GO`. A `pending` row, a malformed count and an expected cost of 0.00009 each gave a `STOP` line.
+
+Not run with the 1.114.2 image: the stream check of [copilot.md](copilot.md), the account services, `codex-router`, and the decoys and stub tests of the 1.110.2 list.
 
 Not run: these steps on the live database with real traffic, a real `parked` or `pending` row in step 5, a kill or a removed container before the stop outside the stub test,
 the real ChatGPT and Copilot APIs, and the recreate of a local-build stack.

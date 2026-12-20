@@ -2,9 +2,9 @@
 # docs/image.md describes the paths, the targets and the build command.
 # The final stage has no RUN step, so a multi-platform build needs no emulation.
 
-# LiteLLM 1.112.2, index digest for linux/amd64 and linux/arm64.
+# LiteLLM 1.114.2, index digest for linux/amd64 and linux/arm64.
 # A CI system can give a mirror of the same digest.
-ARG BASE_IMAGE=ghcr.io/berriai/litellm@sha256:3c608333c550304e7fbfa2bcfc0cb9d6a901bba99d9b797d0ea1e3dcb268ed6f
+ARG BASE_IMAGE=ghcr.io/berriai/litellm@sha256:bbd6a42197374609fba9da8ca2e4a48d96cae2c60662d94ecd4627fe3481bec3
 # python:3.13.18-slim-trixie, index digest. Used only to install pytest for the test target.
 ARG PYTHON_IMAGE=docker.io/library/python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
@@ -25,14 +25,14 @@ RUN --network=none chown -R 0:0 /out \
 
 FROM ${BASE_IMAGE} AS gateway
 ARG BASE_IMAGE
-ARG LITELLM_VERSION=1.112.2
+ARG LITELLM_VERSION=1.114.2
 ARG PORTABLE_VERSION=0
 ARG REVISION=unknown
 ARG CREATED=1970-01-01T00:00:00Z
 ARG SOURCE_URL=
 # BASE_NAME and BASE_DIGEST split BASE_IMAGE; docker-bake.hcl sets them.
 ARG BASE_NAME=ghcr.io/berriai/litellm
-ARG BASE_DIGEST=sha256:3c608333c550304e7fbfa2bcfc0cb9d6a901bba99d9b797d0ea1e3dcb268ed6f
+ARG BASE_DIGEST=sha256:bbd6a42197374609fba9da8ca2e4a48d96cae2c60662d94ecd4627fe3481bec3
 
 # The layout under /opt/litellm-gateway mirrors the repo, so tests/conftest.py
 # finds the hooks at <root>/image/hooks in the test target.

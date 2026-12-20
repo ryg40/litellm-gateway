@@ -22,7 +22,7 @@ docker run --rm -v /tmp/litellm-pytest:/pt python@sha256:168d3a5d10f2152f8e8d77b
 
 Run the commands from the repository root.
 
-## LiteLLM 1.112.2 (pinned in `Dockerfile` and `docker-bake.hcl`)
+## LiteLLM 1.114.2 (pinned in `Dockerfile` and `docker-bake.hcl`)
 
 From LiteLLM 1.111.0 the image runs as `65532`, which cannot read a private file of the checkout,
 for example `.local/host-values.deny`. The command therefore sets your user.
@@ -32,7 +32,7 @@ docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp --entrypo
   -v "$PWD":/w:ro -v /tmp/litellm-pytest:/pt:ro \
   -e PYTHONPATH=/pt:/w/image/hooks -e PYTHONDONTWRITEBYTECODE=1 \
   -e LITELLM_LOCAL_MODEL_COST_MAP=True -w /w \
-  ghcr.io/berriai/litellm@sha256:3c608333c550304e7fbfa2bcfc0cb9d6a901bba99d9b797d0ea1e3dcb268ed6f \
+  ghcr.io/berriai/litellm@sha256:bbd6a42197374609fba9da8ca2e4a48d96cae2c60662d94ecd4627fe3481bec3 \
   -m pytest -p no:cacheprovider -q tests
 ```
 

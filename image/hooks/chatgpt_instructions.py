@@ -1,7 +1,7 @@
 """Send the ChatGPT base instructions as the first input item, not as instructions.
 
 LiteLLM versions: TESTED_VERSIONS of litellm_versions.py. tests/test_chatgpt_instructions.py
-passes on 1.111.1 and 1.112.2. The hook needs the provider method transform_extra_body; on a
+passes on 1.111.1, 1.112.2 and 1.114.2. The hook needs the provider method transform_extra_body; on a
 version without it (1.103.0) install() changes nothing and the other hooks still install.
 
 The chatgpt provider of LiteLLM puts its base instructions (CHATGPT_DEFAULT_INSTRUCTIONS,
@@ -53,7 +53,7 @@ class InsertedItem(dict):
 
     JSON gets only the dict. The attributes stay in the process, on this one object, and go
     away with the request: the replaced instructions value, the key order of the request
-    before the change, and the model. LiteLLM 1.112.2 copies the request dict and its input
+    before the change, and the model. LiteLLM 1.112.2 and 1.114.2 copy the request dict and its input
     list before the merge of extra_body, but keeps this item object.
     """
 

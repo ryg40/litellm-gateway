@@ -171,6 +171,7 @@ Old personal identities or old wording can stop that check. Fix the publication 
 | `portable-v0.11.0` | `872c80ac` | 2026-11-20 | LiteLLM 1.110.2; offline mode, a stop grace period of 60 seconds for the gateway, and the breaking changes of 1.110.0 accounted for; source-only publication |
 | `portable-v0.12.0` | `0b014246` | 2026-11-30 | LiteLLM 1.111.1; PostgreSQL 16.16; a command for the Codex accounts; `SECURITY.md`; tagged-clone CI passes with 294 tests and 550 subtests; source-only publication |
 | `portable-v0.13.0` | `f6876d96` | 2026-12-07 | LiteLLM 1.112.2; the base instructions of GPT-6.2 go to the first input item and a client `prompt_cache_key` gives the session id, for the prompt cache; tagged-clone CI passes with 326 tests and 664 subtests; source-only publication |
+| `portable-v0.14.0` | `bb8516a8` | 2026-12-16 | LiteLLM 1.112.2; the Codex short name `astra` targets `gpt-6.3-astra`; `scripts/scan.sh` stops with exit 2 on a tool error; tagged-clone CI passes with 326 tests and 619 subtests; source-only publication |
 
 Tags before the public root are private only and never leave the private server.
 

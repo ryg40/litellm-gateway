@@ -953,6 +953,24 @@ def origin(function):
 
 auth_utils = importlib.import_module("litellm.proxy.auth.auth_utils")
 main = importlib.import_module("litellm.main")
+# Load the proxy app, its request modules and the routers that it loads on the
+# first request, then find each module that bound is_request_body_safe by name.
+importlib.import_module("litellm.proxy.proxy_server")
+lazy_failed = {}
+try:
+    lazy = importlib.import_module("litellm.proxy._lazy_features").LAZY_FEATURES
+except ImportError:  # versions before the lazy routers
+    lazy = ()
+for feature in lazy:
+    try:
+        importlib.import_module(feature.module_path)
+    except Exception as e:
+        lazy_failed[feature.module_path] = repr(e)[:200]
+by_name = {name: origin(getattr(module, "is_request_body_safe"))
+           for name, module in sorted(sys.modules.items())
+           if (name == "litellm" or name.startswith("litellm.")) and module is not None
+           and name != "litellm.proxy.auth.auth_utils"
+           and callable(getattr(module, "is_request_body_safe", None))}
 print(json.dumps({
     "hook_module_loaded": "chatgpt_auth_file" in sys.modules,
     "active": sys.modules["chatgpt_auth_file"].active(),
@@ -963,6 +981,8 @@ print(json.dumps({
     "key_in_lists": ["chatgpt_auth_file" in all_litellm_params, "chatgpt_auth_file" in params.OPTIONAL_KWARGS_KEYS,
                      "chatgpt_auth_file" in (main.FORWARDED_KWARGS_KEYS if hasattr(main, "FORWARDED_KWARGS_KEYS") else main.AWS_CREDENTIAL_KWARGS_KEYS)],
     "marker": hasattr(ChatGPTResponsesAPIConfig, "_gateway_auth_file"),
+    "body_safe_by_name": by_name,
+    "lazy_failed": lazy_failed,
 }))
 """
 
@@ -993,6 +1013,10 @@ class SwitchTests(unittest.TestCase):
                 native_key = hook._reviewed_native_key()
                 self.assertEqual(found["key_in_lists"], [native_key, native_key, False])
                 self.assertFalse(found["marker"])
+                self.assertTrue(found["body_safe_by_name"])
+                for module, origin in found["body_safe_by_name"].items():
+                    self.assertEqual(origin, UPSTREAM["body_safe"], module)
+                self.assertEqual(found["lazy_failed"], {})
 
     def test_hook_on_replaces_them(self):
         # The same check sees the change, so the test above can fail.
@@ -1003,6 +1027,12 @@ class SwitchTests(unittest.TestCase):
                 for name in UPSTREAM:
                     self.assertTrue(found[name].startswith("chatgpt_auth_file:install."), found[name])
                 self.assertEqual(found["key_in_lists"], [True, True, not hook._reviewed_native_key()])
+                # A module that imports the function by name keeps the object of its
+                # import time. Each such copy must be the guard, or its path skips it.
+                self.assertTrue(found["body_safe_by_name"])
+                for module, origin in found["body_safe_by_name"].items():
+                    self.assertEqual(origin, found["body_safe"], module)
+                self.assertEqual(found["lazy_failed"], {})
 
     def test_switch_values(self):
         for value, expected in [("on", True), ("1", True), ("true", True), ("Yes", True), (" on ", True),

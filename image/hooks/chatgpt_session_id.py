@@ -1,11 +1,11 @@
 """A stable ChatGPT session id for prompt-cache affinity.
 
 LiteLLM versions: TESTED_VERSIONS of litellm_versions.py (1.101.0, 1.103.0,
-1.106.2, 1.106.4, 1.106.6, 1.108.2, 1.109.1, 1.110.2, 1.111.1 and 1.112.2).
+1.106.2, 1.106.4, 1.106.6, 1.108.2, 1.109.1, 1.110.2, 1.111.1, 1.112.2 and 1.114.2).
 tests/test_chatgpt_session_id.py with this hook passes on 1.103.0, 1.109.1, 1.110.2,
-1.111.1 and 1.112.2. Not verified: this hook on the other versions; their tests ran with the
-hook of their release. The prompt_cache_key step passes its tests on 1.111.1 and 1.112.2
-only.
+1.111.1, 1.112.2 and 1.114.2. Not verified: this hook on the other versions; their tests ran
+with the hook of their release. The prompt_cache_key step passes its tests on 1.111.1, 1.112.2
+and 1.114.2 only.
 
 Codex routes a request to a prompt-cache server by its session_id header.
 Upstream sets the header from litellm_session_id, session_id or
@@ -47,7 +47,7 @@ def cache_key_session_id(key):
     The id goes into the session_id header, so it must be printable ASCII. A key of 1 to
     MAX_KEY_LENGTH printable ASCII characters without a leading or trailing space stays as
     it is. Each other string key becomes its SHA-256 hex digest (64 characters), as in
-    the prompt_cache_key step of the chatgpt provider of LiteLLM 1.111.1 and 1.112.2
+    the prompt_cache_key step of the chatgpt provider of LiteLLM 1.111.1, 1.112.2 and 1.114.2
     (common_utils._prompt_cache_session_id), which also hashes a key that is not safe in
     a header. That step keeps a long safe key; this one hashes it, to bound the header.
     """
